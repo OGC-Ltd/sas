@@ -1305,3 +1305,16 @@ a.fb-link:active { transform: translateY(1px); }
 .ch-compose-btn:active { background: var(--ok-bg); }
 .ch-empty-link { height: auto; margin-top: 10px; padding: 0; font-size: 13px; }
 .ch-empty-link:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+
+/* Hallmark · component: edit-item sheet (phone and tablet) · genre: modern-minimal · theme: project tokens
+ * states: default (hidden until an item is tapped) · open (full-screen sheet) · focus (close button) · active · disabled/loading/error/success (unchanged dock buttons)
+ * Below 1024px the editor never sits in the page flow: the item list keeps the page and
+ * the editor opens over it as a full-screen sheet with Close, head and save dock fixed.
+ * This must follow `.review`, whose sticky display otherwise wins over the `.detail` rule.
+ * pre-emit critique: P5 H5 E5 S4 R5 V4
+ */
+@media (max-width: 1023px) {
+  .detail.review { display: none; position: fixed; inset: 0; top: 0; z-index: 20; max-height: none; height: 100dvh; border: 0; border-radius: 0; }
+  .detail.review.open { display: flex; }
+  .detail.review .close-sm { flex: 0 0 auto; position: static; }
+}
