@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { useAction, useMarkRead, useLive, useTypingSignal, useUpload, MAX_FILE } from './api.js';
 import { ClientLinks } from './ClientLinks.jsx';
 import { plural, siteStats, siteLogo, latestChangeRequest, dateLong } from './model.js';
-import { Header, Footer, Overview, Bar, Chip, CHIP_ADMIN, Thread, History, Presence, initialsOf, FileList, FilePicker, FileViewer, PendingFiles, SiteFilterPill, ItemRow, Icon, useSiteFilter, useCollapsed, GroupHead, FoldAll, useToast } from './ui.jsx';
+import { Header, Footer, Overview, Bar, Chip, CHIP_ADMIN, Thread, History, Presence, initialsOf, FileList, FilePicker, FileViewer, PendingFiles, fileSize, SiteFilterPill, ItemRow, Icon, useSiteFilter, useCollapsed, GroupHead, FoldAll, useToast } from './ui.jsx';
 
 const TABS = [
   ['all', 'All items'],
@@ -342,7 +342,7 @@ function NewItem({ sites, stages, act, toast, onDone }) {
   const busy = act.isPending || !!progress;
   const close = () => ref.current.close();
   return (
-    <dialog ref={ref} className="dialog sheet" onClose={() => onDone(null)} aria-labelledby="new-title" aria-describedby="new-sub">
+    <dialog ref={ref} className="dialog sheet ni-sheet" onClose={() => onDone(null)} aria-labelledby="new-title" aria-describedby="new-sub">
       <form onSubmit={save} noValidate className="sheet-form">
         <header className="sheet-head">
           <div style={{ minWidth: 0 }}>
@@ -352,7 +352,8 @@ function NewItem({ sites, stages, act, toast, onDone }) {
           <button type="button" className="icon-btn" onClick={close} aria-label="Close">{Icon.close(18)}</button>
         </header>
 
-        <div className="sheet-body">
+        <div className="ni-body">
+        <div className="sheet-body ni-main">
           <fieldset className="site-pick" aria-invalid={tried && missing.site}>
             <legend className="label">Site</legend>
             <div className="site-options">
@@ -400,14 +401,23 @@ function NewItem({ sites, stages, act, toast, onDone }) {
             </div>
           </div>
           <Bar pct={pct} className="bar sheet-bar" />
+        </div>
 
-          <div>
-            <span className="label">Files for review <span className="label-opt">Optional</span></span>
-            <PendingFiles files={pending} disabled={busy}
-              onRemove={(i) => setPending(pending.filter((_, j) => j !== i))}
-              error={(p) => (p.size > MAX_FILE ? 'over 25 MB, remove it to continue' : null)} />
-            <FilePicker onPick={pick} progress={progress} disabled={busy} />
+        {/* The second column is the files: a full-height drop zone until something is
+            picked, then a compact picker above the list. */}
+        <section className={`ni-files${pending.length ? ' has-files' : ''}`} aria-labelledby="ni-files-title">
+          <div className="ni-files-head">
+            <h3 id="ni-files-title" className="ni-files-title">Files for review <span className="label-opt">Optional</span></h3>
+            {pending.length > 0 && (
+              <span className="ni-files-count num">{pending.length} {pending.length === 1 ? 'file' : 'files'} · {fileSize(pending.reduce((n, p) => n + p.size, 0))}</span>
+            )}
           </div>
+          <p className="ni-files-sub">The client can open, read and download these once the item is added.</p>
+          <FilePicker onPick={pick} progress={progress} disabled={busy} />
+          <PendingFiles files={pending} disabled={busy}
+            onRemove={(i) => setPending(pending.filter((_, j) => j !== i))}
+            error={(p) => (p.size > MAX_FILE ? 'over 25 MB, remove it to continue' : null)} />
+        </section>
         </div>
 
         <footer className="sheet-foot">

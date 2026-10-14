@@ -788,6 +788,39 @@ select.field, input.field { height: 40px; padding-top: 0; padding-bottom: 0; }
 .file-pick-bar { position: absolute; left: 0; right: 0; bottom: 0; height: 2px; background: var(--rule); }
 .file-pick-bar > span { display: block; height: 100%; background: var(--accent); transform-origin: left; transition: transform 160ms linear; }
 .file-pick-hint { margin-top: 6px; font-size: 12px; color: var(--muted); }
+
+
+/* Hallmark · component: dialog (new item, two columns) · genre: modern-minimal · theme: project tokens
+ * states: default · hover · focus · active · disabled · loading (uploading bar) · error (field-err, over-size row) · success (row appears) · drag-over
+ * layout: details left, files right from 900 px (each column scrolls on its own); one column below, files after the details
+ * files column: full-height drop zone while empty, compact picker above the list once files are picked
+ * pre-emit critique: P5 H5 E4 S4 R5 V4
+ */
+@media (min-width: 900px) { .ni-sheet { width: min(1040px, calc(100vw - 48px)); } }
+.ni-body { flex: 1 1 auto; min-height: 0; display: grid; grid-template-columns: minmax(0, 1fr); overflow-y: auto; }
+.ni-main { overflow: visible; }
+.ni-files { display: flex; flex-direction: column; min-width: 0; padding: 20px 24px 24px; border-top: 1px solid var(--rule); background: var(--surface-2); }
+.ni-files-head { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; min-width: 0; }
+.ni-files-title { font-size: 13px; font-weight: 600; color: var(--ink); }
+.ni-files-count { flex: 0 0 auto; font-size: 12px; color: var(--ink-2); white-space: nowrap; }
+.ni-files-sub { margin-top: 2px; font-size: 12px; color: var(--muted); }
+.ni-files .file-pick { background: var(--surface); }
+.ni-files .file-pick:hover { background: var(--surface); border-color: var(--accent); }
+.ni-files .file-pick.is-over { background: var(--ok-bg); }
+.ni-files .files-pending { margin-top: 12px; }
+
+@media (min-width: 900px) {
+  .ni-body { grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr); overflow: hidden; }
+  .ni-main, .ni-files { overflow-y: auto; }
+  .ni-files { border-top: 0; border-left: 1px solid var(--rule); }
+
+  /* Empty: the whole column is the drop target. */
+  .ni-files:not(.has-files) .file-pick-wrap { flex: 1 1 auto; display: flex; flex-direction: column; margin-top: 14px; }
+  .ni-files:not(.has-files) .file-pick { flex: 1 1 auto; min-height: 280px; flex-direction: column; justify-content: center; gap: 14px; padding: 24px; text-align: center; }
+  .ni-files:not(.has-files) .file-pick-icon { width: 48px; height: 48px; align-items: center; justify-content: center; border: 1px solid var(--rule); border-radius: var(--radius); background: var(--surface-2); }
+  .ni-files:not(.has-files) .file-pick-text { flex-direction: column; align-items: center; gap: 4px; font-size: 14px; }
+  .ni-files:not(.has-files) .file-pick-hint { text-align: center; }
+}
 .m-files { margin-top: 24px; }
 
 /* Hallmark · component: document viewer · genre: modern-minimal · theme: project tokens
