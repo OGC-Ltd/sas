@@ -12,20 +12,35 @@ function standing(l, now = Date.now()) {
   if (l.status === 'revoked') return { tone: 'off', label: 'Revoked', meta: `Revoked ${dateLong(l.revokedAt)}` };
   if (l.status === 'expired') return { tone: 'bad', label: 'Expired', meta: `Expired ${dateLong(l.expiresAt)}` };
   const left = Math.ceil((Date.parse(l.expiresAt) - now) / DAY);
-  if (left <= 7) return { tone: 'warn', label: left <= 1 ? 'Expires today' : `Expires in ${left} days`, meta: `Expires ${dateLong(l.expiresAt)}` };
+  if (left <= 7) return { tone: 'warn', label: left <= 1 ? 'Expires today' : `${left} days left`, meta: `Expires ${dateLong(l.expiresAt)}` };
   return { tone: 'ok', label: 'Active', meta: `Expires ${dateLong(l.expiresAt)}` };
 }
 const isoDay = (ms) => new Date(ms).toISOString().slice(0, 10);
 
-/* Hallmark · component: dialog (client access manager) · genre: modern-minimal · theme: project tokens
- * states: default · hover · focus · active · disabled · loading (aria-busy) · error (footer notice) · success (footer notice, Copied)
- * pre-emit critique: P4 H5 E4 S4 R4 V4
+// The views a long list needs: everyone, who is here now, what needs renewing, what has ended.
+const VIEWS = [
+  { id: 'all', label: 'All', test: () => true },
+  { id: 'online', label: 'Online', test: (l, p) => l.status !== 'revoked' && (p === 'online' || p === 'away') },
+  { id: 'expiring', label: 'Expiring', test: (l) => standing(l).tone === 'warn' },
+  { id: 'ended', label: 'Ended', test: (l) => l.status !== 'active' }
+];
+
+/* Hallmark · component: dialog (client access register) · genre: modern-minimal · theme: project tokens
+ * states: default · hover · focus · active · disabled · loading (aria-busy) · error (footer notice) · success (Copied, footer notice)
+ * scale: one line per client, details open in place; search + views with counts; create form on demand
+ * pre-emit critique: P5 H5 E4 S5 R5 V4
  */
 // One link and code per client. Opened from the admin header, so codes are not on
-// screen while the workspace is shared.
+// screen while the workspace is shared. Built for dozens of clients: each one is a
+// single line until opened.
 export function ClientLinks({ links, act, onClose }) {
   const ref = useRef();
+  const searchRef = useRef();
   const live = useLive();
+  const [q, setQ] = useState('');
+  const [view, setView] = useState('all');
+  const [adding, setAdding] = useState(links.length === 0);
+  const [open, setOpen] = useState(null);
   const [name, setName] = useState('');
   const [days, setDays] = useState(30);
   const [tried, setTried] = useState(false);
@@ -37,8 +52,24 @@ export function ClientLinks({ links, act, onClose }) {
   // The page toast sits under the modal's top layer, so the sheet reports in its own footer.
   const [notice, setNotice] = useState(null);
   useEffect(() => { ref.current?.showModal(); }, []);
+  useEffect(() => {
+    if (!copied) return undefined;
+    const t = setTimeout(() => setCopied(null), 1600);
+    return () => clearTimeout(t);
+  }, [copied]);
 
-  const sorted = [...links].sort((a, b) => ORDER[a.status] - ORDER[b.status] || b.id - a.id);
+  const presence = (l) => live.presence.clients[l.id];
+  const needle = q.trim().toLowerCase();
+  const digits = needle.replace(/\D/g, '');
+  const matches = (l) => !needle || l.label.toLowerCase().includes(needle) || (digits.length >= 3 && l.code.replace(/\D/g, '').includes(digits));
+  const found = links.filter(matches);
+  const counts = Object.fromEntries(VIEWS.map((v) => [v.id, found.filter((l) => v.test(l, presence(l))).length]));
+  const active = VIEWS.find((v) => v.id === view);
+  // A new link stays on top; then current before ended, by name, so a client is easy to find.
+  const shown = found
+    .filter((l) => active.test(l, presence(l)))
+    .sort((a, b) => (b.id === fresh) - (a.id === fresh) || ORDER[a.status] - ORDER[b.status] || a.label.localeCompare(b.label));
+
   const urlOf = (l) => `${window.location.origin}/c/${l.token}`;
   const run = (req, ok, after) => {
     setNotice(null);
@@ -53,23 +84,31 @@ export function ClientLinks({ links, act, onClose }) {
       setCopied(`${l.id}:${what}`);
       setNotice(null);
     } catch {
-      setNotice({ tone: 'err', text: 'Copy failed. Select the text and copy it by hand.' });
+      setNotice({ tone: 'err', text: 'Copy failed. Open the client and select the text by hand.' });
     }
   };
   const create = (e) => {
     e.preventDefault();
     setTried(true);
     if (!name.trim()) return;
-    run({ path: '/links', body: { label: name.trim(), days } }, `Link created for ${name.trim()}. Copy the link and the code below.`, (snap) => {
-      setFresh(snap.links[0]?.id);
+    const label = name.trim();
+    run({ path: '/links', body: { label, days } }, `Link created for ${label}. Copy the link and the code below.`, (snap) => {
+      const id = snap.links[0]?.id;
+      setFresh(id);
+      setOpen(id);
       setName('');
       setTried(false);
+      setAdding(false);
+      setQ('');
+      setView('all');
     });
   };
   const extend = (l, body) => run({ path: `/links/${l.id}/expiry`, body },
     (snap) => `${l.label} now expires ${dateLong(snap.links.find((x) => x.id === l.id)?.expiresAt)}.`,
     () => setEditing(null));
+  const toggle = (id) => { setOpen(open === id ? null : id); setEditing(null); setConfirm(null); };
   const busy = act.isPending;
+  const onlineNow = links.filter((l) => VIEWS[1].test(l, presence(l))).length;
 
   return (
     <dialog ref={ref} className="dialog sheet share-sheet cl-sheet" onClose={onClose} aria-labelledby="cl-title" aria-describedby="cl-sub">
@@ -77,110 +116,171 @@ export function ClientLinks({ links, act, onClose }) {
         <header className="sheet-head">
           <div style={{ minWidth: 0 }}>
             <h2 id="cl-title" className="sheet-title">Client access</h2>
-            <p id="cl-sub" className="sheet-sub">Each client gets a link and a 6-digit code. Send the code separately, for example by phone or SMS.</p>
+            <p id="cl-sub" className="sheet-sub">
+              {links.length} {links.length === 1 ? 'client' : 'clients'}
+              {onlineNow > 0 && <> · <span className="cl-sub-on">{onlineNow} online now</span></>}
+              {' · '}Send each code separately from its link, by phone or SMS.
+            </p>
           </div>
           <button type="button" className="icon-btn" onClick={() => ref.current.close()} aria-label="Close">{Icon.close(18)}</button>
         </header>
 
+        <div className="cl-tools">
+          <div className="cl-find">
+            <label className="cl-search">
+              <span className="cl-search-icon">{Icon.search(16)}</span>
+              <span className="sr-only">Find a client</span>
+              <input ref={searchRef} type="search" className="field" value={q} onChange={(e) => setQ(e.target.value)}
+                placeholder="Find by name or code" autoComplete="off" spellCheck={false}
+                onKeyDown={(e) => { if (e.key === 'Escape' && q) { e.preventDefault(); setQ(''); } }} />
+            </label>
+            <button type="button" className={`btn ${adding ? 'btn-s' : 'btn-p'} cl-add`} aria-expanded={adding} aria-controls="cl-new"
+              onClick={() => { setAdding(!adding); setTried(false); }}>
+              {adding ? Icon.close(16) : Icon.plus()}<span>{adding ? 'Cancel' : 'New link'}</span>
+            </button>
+          </div>
+
+          {adding && (
+            <form id="cl-new" className="cl-new" onSubmit={create} noValidate>
+              <div className="cl-new-name">
+                <label className="label" htmlFor="cl-name">Client name</label>
+                <input id="cl-name" className="field" value={name} onChange={(e) => setName(e.target.value)} maxLength={80} autoFocus
+                  placeholder="For example, Kabras operations" aria-invalid={tried && !name.trim()} />
+              </div>
+              <div className="cl-new-days">
+                <label className="label" htmlFor="cl-days">Valid for</label>
+                <select id="cl-days" className="field" value={days} onChange={(e) => setDays(Number(e.target.value))}>
+                  {VALID_FOR.map((d) => <option key={d} value={d}>{d} days</option>)}
+                </select>
+              </div>
+              <button type="submit" className="btn btn-p cl-new-go" disabled={busy} aria-busy={busy}>{busy ? 'Creating…' : 'Create link'}</button>
+              {tried && !name.trim() && <p role="alert" className="field-err cl-new-err">Name the client this link is for.</p>}
+            </form>
+          )}
+
+          {links.length > 0 && (
+            <div className="cl-views" role="group" aria-label="Show">
+              {VIEWS.map((v) => (
+                <button key={v.id} type="button" className="cl-view" aria-pressed={view === v.id} onClick={() => setView(v.id)}>
+                  {v.id === 'online' && <span className="cl-view-dot" aria-hidden="true" />}
+                  {v.label}<span className="cl-view-n">{counts[v.id]}</span>
+                </button>
+              ))}
+            </div>
+          )}
+        </div>
+
         <div className="sheet-body cl-body">
-          <form className="cl-new" onSubmit={create} noValidate>
-            <div className="cl-new-name">
-              <label className="label" htmlFor="cl-name">Client name</label>
-              <input id="cl-name" className="field" value={name} onChange={(e) => setName(e.target.value)} maxLength={80}
-                placeholder="For example, Kabras operations" aria-invalid={tried && !name.trim()} />
+          {links.length === 0 ? (
+            <p className="cl-empty">No client links yet. Name the first client above to create one.</p>
+          ) : shown.length === 0 ? (
+            <div className="cl-empty">
+              <p>{needle ? `No ${view === 'all' ? '' : `${active.label.toLowerCase()} `}clients match “${q.trim()}”.` : `No ${active.label.toLowerCase()} clients.`}</p>
+              <button type="button" className="btn-link" onClick={() => { setQ(''); setView('all'); searchRef.current?.focus(); }}>Show all clients</button>
             </div>
-            <div className="cl-new-days">
-              <label className="label" htmlFor="cl-days">Valid for</label>
-              <select id="cl-days" className="field" value={days} onChange={(e) => setDays(Number(e.target.value))}>
-                {VALID_FOR.map((d) => <option key={d} value={d}>{d} days</option>)}
-              </select>
-            </div>
-            <button type="submit" className="btn btn-p cl-new-go" disabled={busy} aria-busy={busy}>{Icon.plus()}Create link</button>
-            {tried && !name.trim() && <p role="alert" className="field-err cl-new-err">Name the client this link is for.</p>}
-          </form>
-
-          {sorted.length === 0 && <p className="cl-empty">No client links yet. Create one above.</p>}
-          <ul className="cl-list">
-            {sorted.map((l) => {
-              const st = standing(l);
-              const off = l.status === 'revoked';
-              const asking = confirm?.id === l.id ? confirm.what : null;
-              return (
-                <li key={l.id} className={`cl-row${fresh === l.id ? ' is-fresh' : ''}${off ? ' is-off' : ''}`}>
-                  <div className="cl-head">
-                    <h3 className="cl-name">{l.label}</h3>
-                    <span className={`cl-state cl-${st.tone}`}>{st.label}</span>
-                  </div>
-                  <p className="cl-meta">
-                    {!off && <Presence state={live.presence.clients[l.id]} lastSeen={l.lastUsedAt} />}
-                    <span>{st.meta}{!l.lastUsedAt && ' · Not used yet'}</span>
-                  </p>
-
-                  {!off && (
-                    <div className="cl-creds">
-                      <div className="cl-cred cl-cred-link">
-                        <input className="link-url" readOnly aria-label={`${l.label} link`} value={urlOf(l)} onFocus={(e) => e.target.select()} />
-                        <button type="button" className="btn btn-s" data-state={copied === `${l.id}:link` ? 'success' : undefined} onClick={() => copy(l, 'link')}>
-                          {copied === `${l.id}:link` ? Icon.check(16) : Icon.copy(16)}{copied === `${l.id}:link` ? 'Copied' : 'Copy link'}
-                        </button>
-                      </div>
-                      <div className="cl-cred">
-                        <span className="cl-code num" aria-label={`Code ${l.code.split('').join(' ')}`}>{l.code}</span>
-                        <button type="button" className="btn btn-s" data-state={copied === `${l.id}:code` ? 'success' : undefined} onClick={() => copy(l, 'code')}>
-                          {copied === `${l.id}:code` ? Icon.check(16) : Icon.copy(16)}{copied === `${l.id}:code` ? 'Copied' : 'Copy code'}
-                        </button>
-                      </div>
-                    </div>
-                  )}
-
-                  {asking ? (
-                    <div className="share-confirm" role="alert">
-                      <p>{asking === 'revoke'
-                        ? `${l.label} is signed out straight away and the link stops working until you reactivate it.`
-                        : `${l.label} is signed out and the current code stops working. Send them the new code.`}</p>
-                      <div className="share-confirm-actions">
-                        <button type="button" className="btn btn-s" onClick={() => setConfirm(null)} disabled={busy}>Keep it</button>
-                        <button type="button" className="btn btn-dark" disabled={busy} aria-busy={busy}
-                          onClick={() => run(
-                            { path: `/links/${l.id}/${asking === 'revoke' ? 'revoke' : 'code'}` },
-                            asking === 'revoke' ? `${l.label}'s link is revoked.` : `New code issued for ${l.label}.`,
-                            () => setConfirm(null)
-                          )}>
-                          {asking === 'revoke' ? 'Revoke link' : 'Issue new code'}
-                        </button>
-                      </div>
-                    </div>
-                  ) : editing === l.id ? (
-                    <div className="cl-extend">
-                      <button type="button" className="btn btn-s" disabled={busy} onClick={() => extend(l, { days: 30 })}>Add 30 days</button>
-                      <label className="cl-until">
-                        <span className="sr-only">Expires on</span>
-                        <input type="date" className="field" value={until} min={isoDay(Date.now() + DAY)} onChange={(e) => setUntil(e.target.value)} />
-                      </label>
-                      <button type="button" className="btn btn-p" disabled={busy || !until} onClick={() => extend(l, { until })}>Set date</button>
-                      <button type="button" className="btn-link" onClick={() => setEditing(null)}>Cancel</button>
-                    </div>
-                  ) : (
-                    <div className="cl-actions">
-                      {off ? (
-                        <button type="button" className="btn btn-s" disabled={busy}
-                          onClick={() => run({ path: `/links/${l.id}/reactivate` }, `${l.label}'s link works again.`)}>Reactivate</button>
-                      ) : (
-                        <>
-                          <button type="button" className="btn btn-s" disabled={busy}
-                            onClick={() => { setEditing(l.id); setUntil(isoDay(Math.max(Date.now(), Date.parse(l.expiresAt)) + 30 * DAY)); setConfirm(null); }}>
-                            {l.status === 'expired' ? 'Renew' : 'Extend'}
-                          </button>
-                          <button type="button" className="btn-link" onClick={() => { setConfirm({ id: l.id, what: 'code' }); setEditing(null); }}>New code</button>
-                          <button type="button" className="btn-link cl-revoke" onClick={() => { setConfirm({ id: l.id, what: 'revoke' }); setEditing(null); }}>Revoke</button>
-                        </>
+          ) : (
+            <ul className="cl-list">
+              {shown.map((l) => {
+                const st = standing(l);
+                const off = l.status === 'revoked';
+                const isOpen = open === l.id;
+                const asking = confirm?.id === l.id ? confirm.what : null;
+                const done = (what) => copied === `${l.id}:${what}`;
+                return (
+                  <li key={l.id} className={`cl-row${isOpen ? ' is-open' : ''}${fresh === l.id ? ' is-fresh' : ''}${off ? ' is-off' : ''}`}>
+                    <div className="cl-line">
+                      <button type="button" className="cl-toggle" aria-expanded={isOpen} aria-controls={`cl-d-${l.id}`} onClick={() => toggle(l.id)}>
+                        <span className="cl-chev" aria-hidden="true">{Icon.chevronDown(16)}</span>
+                        <span className="cl-who">
+                          <span className="cl-name" title={l.label}>{l.label}</span>
+                          <span className="cl-meta">
+                            {off ? st.meta : <Presence state={presence(l)} lastSeen={l.lastUsedAt} />}
+                          </span>
+                        </span>
+                        {st.tone !== 'ok' && <span className={`cl-state cl-${st.tone}`}>{st.label}</span>}
+                      </button>
+                      {!off && (
+                        <span className="cl-quick">
+                          <span className="cl-code-sm num" aria-hidden="true">{l.code}</span>
+                          <button type="button" className="cl-q" data-state={done('code') ? 'success' : undefined} onClick={() => copy(l, 'code')}
+                            aria-label={`Copy ${l.label}'s code`} title="Copy code">{done('code') ? Icon.check(16) : Icon.copy(16)}</button>
+                          <button type="button" className="cl-q" data-state={done('link') ? 'success' : undefined} onClick={() => copy(l, 'link')}
+                            aria-label={`Copy ${l.label}'s link`} title="Copy link">{done('link') ? Icon.check(16) : Icon.link(16)}</button>
+                        </span>
                       )}
                     </div>
-                  )}
-                </li>
-              );
-            })}
-          </ul>
+
+                    {isOpen && (
+                      <div className="cl-detail" id={`cl-d-${l.id}`}>
+                        <p className="cl-detail-meta">{st.meta}{!off && !l.lastUsedAt && ' · Not used yet'}</p>
+                        {!off && (
+                          <div className="cl-creds">
+                            <div className="cl-cred cl-cred-link">
+                              <input className="link-url" readOnly aria-label={`${l.label} link`} value={urlOf(l)} onFocus={(e) => e.target.select()} />
+                              <button type="button" className="btn btn-s" data-state={done('link') ? 'success' : undefined} onClick={() => copy(l, 'link')}>
+                                {done('link') ? Icon.check(16) : Icon.copy(16)}{done('link') ? 'Copied' : 'Copy link'}
+                              </button>
+                            </div>
+                            <div className="cl-cred">
+                              <span className="cl-code num" aria-label={`Code ${l.code.split('').join(' ')}`}>{l.code}</span>
+                              <button type="button" className="btn btn-s" data-state={done('code') ? 'success' : undefined} onClick={() => copy(l, 'code')}>
+                                {done('code') ? Icon.check(16) : Icon.copy(16)}{done('code') ? 'Copied' : 'Copy code'}
+                              </button>
+                            </div>
+                          </div>
+                        )}
+
+                        {asking ? (
+                          <div className="share-confirm" role="alert">
+                            <p>{asking === 'revoke'
+                              ? `${l.label} is signed out straight away and the link stops working until you reactivate it.`
+                              : `${l.label} is signed out and the current code stops working. Send them the new code.`}</p>
+                            <div className="share-confirm-actions">
+                              <button type="button" className="btn btn-s" onClick={() => setConfirm(null)} disabled={busy}>Keep it</button>
+                              <button type="button" className="btn btn-dark" disabled={busy} aria-busy={busy}
+                                onClick={() => run(
+                                  { path: `/links/${l.id}/${asking === 'revoke' ? 'revoke' : 'code'}` },
+                                  asking === 'revoke' ? `${l.label}'s link is revoked.` : `New code issued for ${l.label}.`,
+                                  () => setConfirm(null)
+                                )}>
+                                {asking === 'revoke' ? 'Revoke link' : 'Issue new code'}
+                              </button>
+                            </div>
+                          </div>
+                        ) : editing === l.id ? (
+                          <div className="cl-extend">
+                            <button type="button" className="btn btn-s" disabled={busy} onClick={() => extend(l, { days: 30 })}>Add 30 days</button>
+                            <label className="cl-until">
+                              <span className="sr-only">Expires on</span>
+                              <input type="date" className="field" value={until} min={isoDay(Date.now() + DAY)} onChange={(e) => setUntil(e.target.value)} />
+                            </label>
+                            <button type="button" className="btn btn-p" disabled={busy || !until} onClick={() => extend(l, { until })}>Set date</button>
+                            <button type="button" className="btn-link" onClick={() => setEditing(null)}>Cancel</button>
+                          </div>
+                        ) : (
+                          <div className="cl-actions">
+                            {off ? (
+                              <button type="button" className="btn btn-s" disabled={busy}
+                                onClick={() => run({ path: `/links/${l.id}/reactivate` }, `${l.label}'s link works again.`)}>Reactivate</button>
+                            ) : (
+                              <>
+                                <button type="button" className="btn btn-s" disabled={busy}
+                                  onClick={() => { setEditing(l.id); setUntil(isoDay(Math.max(Date.now(), Date.parse(l.expiresAt)) + 30 * DAY)); setConfirm(null); }}>
+                                  {l.status === 'expired' ? 'Renew' : 'Extend'}
+                                </button>
+                                <button type="button" className="btn-link" onClick={() => { setConfirm({ id: l.id, what: 'code' }); setEditing(null); }}>New code</button>
+                                <button type="button" className="btn-link cl-revoke" onClick={() => { setConfirm({ id: l.id, what: 'revoke' }); setEditing(null); }}>Revoke</button>
+                              </>
+                            )}
+                          </div>
+                        )}
+                      </div>
+                    )}
+                  </li>
+                );
+              })}
+            </ul>
+          )}
           <p className="sr-only" aria-live="polite">{copied ? 'Copied.' : ''}</p>
         </div>
 
