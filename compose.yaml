@@ -1,0 +1,42 @@
+services:
+  app:
+    image: ${IMAGE:-ghcr.io/ogc-ltd/project-manager:latest}
+    build: .
+    restart: unless-stopped
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      COOKIE_SECURE: ${COOKIE_SECURE:-1}
+      # Caddy is the one hop in front; trust it for the client IP.
+      TRUST_PROXY: ${TRUST_PROXY:-1}
+    volumes:
+      - pm-data:/data
+    # Not published: only Caddy reaches it, over the compose network.
+    expose:
+      - "3100"
+
+  caddy:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    depends_on:
+      app:
+        condition: service_healthy
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    environment:
+      DOMAIN: ${DOMAIN:?set DOMAIN in .env}
+      ACME_PROFILE: ${ACME_PROFILE:-classic}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+      - caddy-config:/config
+
+volumes:
+  # SQLite database and uploaded files. Back this up; never remove it on redeploy.
+  pm-data:
+  # Caddy's TLS certificates.
+  caddy-data:
+  caddy-config:

@@ -1,0 +1,16 @@
+{$DOMAIN} {
+	# Let's Encrypt. A bare IP address needs ACME_PROFILE=shortlived (6-day certificates,
+	# renewed automatically); a domain name uses the default "classic" profile.
+	tls {
+		issuer acme {
+			profile {$ACME_PROFILE:classic}
+		}
+	}
+	encode zstd gzip
+	# Uploads are capped at 25 MB by the app; leave a little room for the request.
+	request_body {
+		max_size 26MB
+	}
+	# Caddy flushes text/event-stream immediately, so live updates need no extra setting.
+	reverse_proxy app:3100
+}

@@ -1,0 +1,719 @@
+import express from 'express';
+import { existsSync, mkdirSync, mkdtempSync, unlinkSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
+import { tx, createClientLink, newCode, normaliseCode, linkStatus, adminDigits, DAY, DEFAULT_DAYS } from './db.js';
+
+export const STAGES = ['In progress', 'Testing', 'Ready to submit', 'Submitted', 'Complete'];
+const MAX_TEXT = 4000;
+const COOKIE = 'pm_sid';
+// Sessions stay on until logout. Browsers cap a cookie at 400 days, so that is the ceiling.
+const SESSION_MAX_AGE = 400 * 24 * 60 * 60;
+// Six digits are guessable without a limit: lock a link after 5 wrong codes and
+// an address after 10, for 15 minutes.
+const LOCK_MS = 15 * 60 * 1000;
+const MAX_LINK_FAILS = 5;
+const MAX_IP_FAILS = 10;
+// Attachments: up to 25 MB each and 30 per item.
+const MAX_FILE = 25 * 1024 * 1024;
+const MAX_FILES = 30;
+// Types a browser can show safely in the viewer. Anything else, including HTML and
+// SVG (which can carry script), is only ever served as a download.
+const VIEWABLE = {
+  'application/pdf': 'application/pdf',
+  'image/png': 'image/png',
+  'image/jpeg': 'image/jpeg',
+  'image/gif': 'image/gif',
+  'image/webp': 'image/webp',
+  'text/plain': 'text/plain; charset=utf-8',
+  'text/csv': 'text/plain; charset=utf-8',
+  'text/markdown': 'text/plain; charset=utf-8'
+};
+const contentDisposition = (kind, name) => {
+  const ascii = name.replace(/[^\x20-\x7e]|["\\]/g, '_');
+  return `${kind}; filename="${ascii}"; filename*=UTF-8''${encodeURIComponent(name)}`;
+};
+
+class HttpError extends Error {
+  constructor(status, code, message) {
+    super(message || code);
+    this.status = status;
+    this.code = code;
+  }
+}
+
+const text = (v, field, { required = true, max = MAX_TEXT } = {}) => {
+  const s = typeof v === 'string' ? v.trim() : '';
+  if (required && !s) throw new HttpError(400, 'invalid', `${field} is required`);
+  if (s.length > max) throw new HttpError(400, 'invalid', `${field} is too long`);
+  return s;
+};
+const pct = (v) => {
+  const n = Number(v);
+  if (!Number.isFinite(n) || n < 0 || n > 100) throw new HttpError(400, 'invalid', 'Work estimate must be 0–100');
+  return Math.round(n);
+};
+const stage = (v) => {
+  if (!STAGES.includes(v)) throw new HttpError(400, 'invalid', 'Unknown work stage');
+  return v;
+};
+
+function itemRow(r) {
+  return {
+    no: r.no, site: r.site, title: r.title, info: r.info, stage: r.stage, pct: r.pct,
+    status: r.status, version: r.version, submittedAt: r.submitted_at, changeNote: r.change_note,
+    updatedAt: r.updated_at
+  };
+}
+function fileRow(f) {
+  return { id: f.id, name: f.name, type: f.type, size: f.size, at: f.created_at, viewable: !!VIEWABLE[f.type] };
+}
+function linkRow(l) {
+  return {
+    id: l.id, label: l.label, token: l.token, code: `R-${l.code}`, status: linkStatus(l),
+    createdAt: l.created_at, expiresAt: l.expires_at, revokedAt: l.revoked_at, lastUsedAt: l.last_used_at
+  };
+}
+// What one viewer may see of an event. The team sees everything, labelled by thread.
+// A client sees broadcasts, version history and their own thread; another client's
+// decision shows only as an outcome, with no name or reason.
+function eventFor(e, role, linkId) {
+  const row = {
+    id: e.id, version: e.version, kind: e.kind, author: e.author, decision: e.decision,
+    text: e.text, undone: !!e.undone, at: e.created_at
+  };
+  if (role === 'admin') return { ...row, thread: e.link_id ?? null, threadLabel: e.link_id ? e.link_label : null };
+  if (e.kind === 'submitted') return row;
+  if (e.link_id === null) return { ...row, broadcast: e.author === 'team' };
+  if (e.link_id === linkId) return { ...row, mine: e.author === 'client' };
+  if (e.kind === 'decision') return { ...row, text: '', other: true };
+  return null;
+}
+export const viewerOf = (role, linkId) => (role === 'admin' ? 'admin' : `link:${linkId}`);
+
+export function snapshot(db, projectId, role, linkId = null) {
+  const project = db.prepare('SELECT id, title, update_label, source_note FROM projects WHERE id = ?').get(projectId);
+  const items = db.prepare('SELECT * FROM items WHERE project_id = ? ORDER BY no').all(projectId);
+  const events = db.prepare(`SELECT e.*, i.no, l.label AS link_label FROM events e
+                             JOIN items i ON i.id = e.item_id LEFT JOIN links l ON l.id = e.link_id
+                             WHERE i.project_id = ? ORDER BY e.id`).all(projectId);
+  const read = new Map(db.prepare('SELECT item_id, last_event_id FROM reads WHERE viewer = ?')
+    .all(viewerOf(role, linkId)).map((r) => [r.item_id, r.last_event_id]));
+  const byNo = {};
+  const unread = {};
+  for (const e of events) {
+    const row = eventFor(e, role, linkId);
+    if (!row) continue;
+    (byNo[e.no] ||= []).push(row);
+    // Unread = messages and decisions from the other side since this viewer last opened the item.
+    const fromOther = role === 'admin' ? e.author === 'client' : e.author === 'team';
+    if (fromOther && e.kind !== 'submitted' && !e.undone && e.id > (read.get(e.item_id) || 0)) {
+      unread[e.no] = (unread[e.no] || 0) + 1;
+    }
+  }
+  const files = {};
+  for (const f of db.prepare(`SELECT f.* FROM files f JOIN items i ON i.id = f.item_id
+                              WHERE i.project_id = ? ORDER BY f.id`).all(projectId)) {
+    (files[f.item_id] ||= []).push(fileRow(f));
+  }
+  const sites = [];
+  for (const i of items) if (!sites.includes(i.site)) sites.push(i.site);
+  const out = {
+    role,
+    project: { title: project.title, updateLabel: project.update_label, sourceNote: project.source_note },
+    sites,
+    stages: STAGES,
+    items: items.map((r) => ({ ...itemRow(r), unread: unread[r.no] || 0, events: byNo[r.no] || [], files: files[r.id] || [] }))
+  };
+  if (role === 'admin') {
+    out.links = db.prepare("SELECT * FROM links WHERE project_id = ? AND role = 'client' ORDER BY id DESC")
+      .all(projectId).map(linkRow);
+  }
+  return out;
+}
+
+const hash = (t) => createHash('sha256').update(t).digest('hex');
+const same = (a, b) => a.length === b.length && timingSafeEqual(Buffer.from(a), Buffer.from(b));
+function readCookie(req, name) {
+  for (const part of (req.headers.cookie || '').split(';')) {
+    const i = part.indexOf('=');
+    if (i > 0 && part.slice(0, i).trim() === name) return decodeURIComponent(part.slice(i + 1).trim());
+  }
+  return null;
+}
+
+// Wrong-code counters, kept in memory: a restart clears them, which is acceptable here.
+function limiter() {
+  const fails = new Map();
+  return {
+    lockedUntil(key) {
+      const f = key && fails.get(key);
+      if (!f) return 0;
+      if (f.until > Date.now()) return f.until;
+      if (f.until || Date.now() - f.first > LOCK_MS) fails.delete(key);
+      return 0;
+    },
+    fail(key, max) {
+      if (!key) return;
+      const now = Date.now();
+      let f = fails.get(key);
+      if (!f || now - f.first > LOCK_MS) f = { first: now, n: 0, until: 0 };
+      f.n += 1;
+      if (f.n >= max) f.until = now + LOCK_MS;
+      fails.set(key, f);
+      if (fails.size > 10000) for (const [k, v] of fails) if (v.until < now && now - v.first > LOCK_MS) fails.delete(k);
+    },
+    clear(key) { if (key) fails.delete(key); }
+  };
+}
+
+const LINK_ENDED = {
+  expired: 'This link has expired. Ask the project team to extend it.',
+  revoked: 'This link has been turned off. Ask the project team for a new one.'
+};
+
+export function createApp(db, { webDist, filesDir = mkdtempSync(join(tmpdir(), 'pm-files-')), secureCookies = process.env.COOKIE_SECURE === '1' } = {}) {
+  mkdirSync(filesDir, { recursive: true });
+  const admin = adminDigits();
+  const limits = limiter();
+  const app = express();
+  app.disable('x-powered-by');
+  // Behind a reverse proxy every request arrives from the proxy, so the wrong-code limit
+  // would lock everyone out together. TRUST_PROXY names how many hops (or which addresses) to trust.
+  const proxy = process.env.TRUST_PROXY;
+  if (proxy) app.set('trust proxy', /^\d+$/.test(proxy) ? Number(proxy) : proxy);
+  app.use(express.json({ limit: '64kb' }));
+  app.use((req, res, next) => {
+    res.set('Referrer-Policy', 'no-referrer');
+    res.set('X-Content-Type-Options', 'nosniff');
+    next();
+  });
+
+  app.get('/api/health', (req, res) => res.json({ ok: true }));
+
+  // Writes must be JSON. A cross-site form cannot send that without a CORS preflight,
+  // so the session cookie cannot be ridden from another site. A file upload is raw
+  // bytes instead, and carries an X-File-Name header, which needs the same preflight.
+  const isUpload = (req) => req.method === 'POST' && /^\/p\/items\/\d+\/files$/.test(req.path) && !!req.get('x-file-name');
+  app.use('/api', (req, res, next) => {
+    if (req.method !== 'GET' && req.method !== 'HEAD' && !isUpload(req) && !req.is('application/json')) {
+      return next(new HttpError(415, 'unsupported', 'Send JSON'));
+    }
+    res.set('Cache-Control', 'no-store');
+    next();
+  });
+
+  // ---- sessions ----
+  const setCookie = (res, value, maxAge) => res.append('Set-Cookie',
+    `${COOKIE}=${value}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${maxAge}${secureCookies ? '; Secure' : ''}`);
+  const endSession = (id) => db.prepare("UPDATE sessions SET ended_at = strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id = ? AND ended_at IS NULL").run(id);
+  const endLinkSessions = (linkId) => db.prepare("UPDATE sessions SET ended_at = strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE link_id = ? AND ended_at IS NULL").run(linkId);
+  const startSession = (res, { role, projectId, linkId = null }) => {
+    const token = randomBytes(32).toString('base64url');
+    db.prepare('INSERT INTO sessions (token_hash, role, project_id, link_id) VALUES (?, ?, ?, ?)').run(hash(token), role, projectId, linkId);
+    setCookie(res, token, SESSION_MAX_AGE);
+  };
+  const loadSession = (req) => {
+    const t = readCookie(req, COOKIE);
+    return t && db.prepare(`SELECT s.*, l.token AS link_token, l.label AS link_label, l.active, l.expires_at
+                             FROM sessions s LEFT JOIN links l ON l.id = s.link_id
+                             WHERE s.token_hash = ?`).get(hash(t));
+  };
+  // A client session lives only as long as its link: revoked or expired ends it.
+  const checkSession = (req, res) => {
+    const s = loadSession(req);
+    if (!s) return { session: null };
+    // An ended session still says why, when its link is the reason.
+    if (s.ended_at) {
+      const st = s.role === 'client' ? linkStatus(s) : 'active';
+      return { session: null, ended: st === 'active' ? null : st };
+    }
+    if (s.role === 'client') {
+      const st = linkStatus(s);
+      if (st !== 'active') {
+        endSession(s.id);
+        setCookie(res, '', 0);
+        return { session: null, ended: st };
+      }
+    }
+    if (Date.now() - Date.parse(s.last_seen_at) > 5 * 60 * 1000) {
+      db.prepare("UPDATE sessions SET last_seen_at = strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id = ?").run(s.id);
+      if (s.link_id) db.prepare("UPDATE links SET last_used_at = strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id = ?").run(s.link_id);
+    }
+    return { session: s };
+  };
+  const sessionBody = (s) => ({
+    role: s.role,
+    link: s.role === 'client' ? { token: s.link_token, label: s.link_label, expiresAt: s.expires_at } : null
+  });
+
+  app.get('/api/auth/session', (req, res) => {
+    const { session, ended } = checkSession(req, res);
+    res.json(session ? sessionBody(session) : { role: null, ended: ended || null });
+  });
+
+  // The admin code opens the admin view from anywhere; a client code only opens the
+  // link it belongs to, so the link and the code are both needed.
+  app.post('/api/auth/login', (req, res, next) => {
+    try {
+      const ipKey = `ip:${req.ip}`;
+      const token = typeof req.body?.token === 'string' ? req.body.token.slice(0, 64) : '';
+      const linkKey = token && `link:${token}`;
+      const until = Math.max(limits.lockedUntil(ipKey), limits.lockedUntil(linkKey));
+      if (until) {
+        const mins = Math.max(1, Math.ceil((until - Date.now()) / 60000));
+        throw new HttpError(429, 'too_many_attempts', `Too many wrong codes. Try again in ${mins} minute${mins === 1 ? '' : 's'}.`);
+      }
+      const code = normaliseCode(req.body?.code);
+      if (!code) throw new HttpError(400, 'invalid', 'Enter the 6 digits of your code.');
+
+      const old = loadSession(req);
+      // endSession is a no-op on an already ended row.
+      if (same(code, admin)) {
+        const project = db.prepare('SELECT id FROM projects ORDER BY id LIMIT 1').get();
+        if (!project) throw new HttpError(503, 'no_project', 'There is no project yet.');
+        limits.clear(ipKey);
+        if (old) endSession(old.id);
+        startSession(res, { role: 'admin', projectId: project.id });
+        return res.json({ role: 'admin', link: null });
+      }
+      if (!token) {
+        limits.fail(ipKey, MAX_IP_FAILS);
+        throw new HttpError(401, 'need_link', 'That code didn’t work. Clients: open the link your project team sent you, then enter its code.');
+      }
+      const link = db.prepare("SELECT * FROM links WHERE token = ? AND role = 'client'").get(token);
+      if (!link) {
+        limits.fail(ipKey, MAX_IP_FAILS);
+        throw new HttpError(404, 'link_inactive', 'This link isn’t recognised. Ask the project team for your current link.');
+      }
+      if (!same(code, link.code || '')) {
+        limits.fail(ipKey, MAX_IP_FAILS);
+        limits.fail(linkKey, MAX_LINK_FAILS);
+        throw new HttpError(401, 'wrong_code', 'That code doesn’t match this link. Check it and try again.');
+      }
+      const st = linkStatus(link);
+      if (st !== 'active') throw new HttpError(403, `link_${st}`, LINK_ENDED[st]);
+      limits.clear(ipKey);
+      limits.clear(linkKey);
+      if (old) endSession(old.id);
+      db.prepare("UPDATE links SET last_used_at = strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id = ?").run(link.id);
+      startSession(res, { role: 'client', projectId: link.project_id, linkId: link.id });
+      res.json({ role: 'client', link: { token: link.token, label: link.label, expiresAt: link.expires_at } });
+    } catch (e) {
+      next(e);
+    }
+  });
+
+  app.post('/api/auth/logout', (req, res) => {
+    const s = loadSession(req);
+    if (s && !s.ended_at) endSession(s.id);
+    setCookie(res, '', 0);
+    res.json({ ok: true });
+  });
+
+  const api = express.Router();
+
+  api.use((req, res, next) => {
+    const { session, ended } = checkSession(req, res);
+    if (!session) {
+      return next(ended
+        ? new HttpError(401, `link_${ended}`, LINK_ENDED[ended])
+        : new HttpError(401, 'unauthenticated', 'Sign in to continue.'));
+    }
+    req.projectId = session.project_id;
+    req.role = session.role;
+    req.linkId = session.link_id;
+    req.sessionId = session.id;
+    next();
+  });
+
+  // ---- live updates, presence and typing ----
+  // Each open page holds one stream. "change" only says something moved; every page
+  // then refetches its own snapshot, so nothing private travels over the stream.
+  // Presence and typing follow the thread rules: a client only ever hears about the
+  // team, never about other clients.
+  const streams = new Set();
+  // A stream can end between a broadcast being planned and written (a revoke, a closed
+  // tab); writing to it then would throw and take the process down, so skip it.
+  const send = (st, event, data) => {
+    if (st.res.writableEnded || st.res.destroyed) return;
+    st.res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
+  };
+  const inProject = (projectId) => [...streams].filter((st) => st.projectId === projectId);
+  const notify = (projectId) => { for (const st of inProject(projectId)) send(st, 'change', {}); };
+  // One identity (the team, or one client link) is online while any of its pages is in
+  // use, away while every page it has open is hidden or idle, offline with none open.
+  const stateOf = (list) => (!list.length ? 'offline' : list.some((st) => !st.away) ? 'online' : 'away');
+  const pushPresence = (projectId) => {
+    const all = inProject(projectId);
+    const team = stateOf(all.filter((st) => st.role === 'admin'));
+    const teamSeen = team === 'offline' ? db.prepare('SELECT team_seen_at FROM projects WHERE id = ?').get(projectId)?.team_seen_at ?? null : null;
+    const clients = {};
+    for (const id of new Set(all.filter((st) => st.role === 'client').map((st) => st.linkId))) {
+      clients[id] = stateOf(all.filter((st) => st.linkId === id));
+    }
+    for (const st of all) send(st, 'presence', st.role === 'admin' ? { team, teamSeen, clients } : { team, teamSeen });
+  };
+  // The moment the last page of an identity closes is its exact "Last active".
+  const NOW = "strftime('%Y-%m-%dT%H:%M:%fZ','now')";
+  const recordLeft = (st) => {
+    const rest = inProject(st.projectId);
+    if (st.role === 'admin' && !rest.some((x) => x.role === 'admin')) {
+      db.prepare(`UPDATE projects SET team_seen_at = ${NOW} WHERE id = ?`).run(st.projectId);
+    }
+    if (st.role === 'client' && !rest.some((x) => x.linkId === st.linkId)) {
+      db.prepare(`UPDATE links SET last_used_at = ${NOW} WHERE id = ?`).run(st.linkId);
+      // The team's link list carries that time, so its pages refetch.
+      for (const x of rest) if (x.role === 'admin') send(x, 'change', {});
+    }
+  };
+  // Presence cannot trust the connection alone: a proxy can keep the server side of a
+  // closed tab open. Each page beats every 20 s and says goodbye when it closes; one
+  // silent for 75 s is dropped.
+  const BEAT_TIMEOUT = 75 * 1000;
+  const drop = (st) => {
+    if (!streams.delete(st)) return;
+    st.res.end();
+    recordLeft(st);
+    pushPresence(st.projectId);
+  };
+  const sweep = setInterval(() => {
+    const now = Date.now();
+    for (const st of [...streams]) if (now - st.beat > BEAT_TIMEOUT) drop(st);
+  }, 15 * 1000);
+  sweep.unref();
+
+  // A revoked link or a new code also drops that client's open pages.
+  const closeLinkStreams = (linkId) => {
+    for (const st of [...streams]) if (st.linkId === linkId) drop(st);
+  };
+  api.get('/stream', (req, res) => {
+    res.set({ 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache, no-transform', Connection: 'keep-alive', 'X-Accel-Buffering': 'no' });
+    res.flushHeaders();
+    res.write('retry: 5000\n\n');
+    const sid = typeof req.query.sid === 'string' ? req.query.sid.slice(0, 64) : null;
+    const st = { res, sid, sessionId: req.sessionId, projectId: req.projectId, role: req.role, linkId: req.linkId, beat: Date.now(), away: req.query.away === '1' };
+    streams.add(st);
+    pushPresence(req.projectId);
+    const beat = setInterval(() => { if (!res.writableEnded) res.write(': ping\n\n'); }, 25000);
+    req.on('close', () => {
+      clearInterval(beat);
+      drop(st);
+    });
+  });
+
+  // Heartbeat from an open page with whether it is away, or { gone: true } when it closes.
+  // The page also posts at once when it turns away or back, so the change shows promptly.
+  api.post('/presence', (req, res) => {
+    const sid = typeof req.body.sid === 'string' ? req.body.sid : null;
+    for (const st of [...streams]) {
+      if (!sid || st.sid !== sid || st.sessionId !== req.sessionId) continue;
+      if (req.body.gone === true) { drop(st); continue; }
+      st.beat = Date.now();
+      const away = req.body.away === true;
+      if (away !== st.away) {
+        st.away = away;
+        pushPresence(st.projectId);
+      }
+    }
+    res.status(204).end();
+  });
+
+  const only = (role) => (req, res, next) => (req.role === role ? next() : next(new HttpError(403, 'forbidden')));
+
+  const findItem = (req) => {
+    const no = Number(req.params.no);
+    const it = Number.isInteger(no) && db.prepare('SELECT * FROM items WHERE project_id = ? AND no = ?').get(req.projectId, no);
+    if (!it) throw new HttpError(404, 'not_found', 'Item not found');
+    return it;
+  };
+  const touch = (id, fields) => {
+    const keys = Object.keys(fields);
+    db.prepare(`UPDATE items SET ${keys.map((k) => `${k} = ?`).join(', ')},
+                updated_at = strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id = ?`).run(...keys.map((k) => fields[k]), id);
+  };
+  const addEvent = (it, kind, author, { decision = null, body = '', version = it.version, linkId = null } = {}) =>
+    db.prepare('INSERT INTO events (item_id, version, kind, author, decision, text, link_id) VALUES (?, ?, ?, ?, ?, ?, ?)')
+      .run(it.id, version, kind, author, decision, body, linkId);
+  const respond = (req, res) => res.json(snapshot(db, req.projectId, req.role, req.linkId));
+  const handle = (fn) => (req, res, next) => {
+    try {
+      tx(db, () => fn(req, res));
+      notify(req.projectId);
+      respond(req, res);
+    } catch (e) {
+      next(e);
+    }
+  };
+  // A team message goes to one client's thread, or to every client ('all').
+  const recipient = (req) => {
+    const to = req.body.to;
+    if (to === 'all') return null;
+    const id = Number(to);
+    const ok = Number.isInteger(id) && db.prepare("SELECT 1 FROM links WHERE id = ? AND project_id = ? AND role = 'client'").get(id, req.projectId);
+    if (!ok) throw new HttpError(400, 'invalid', 'Choose who the reply is for');
+    return id;
+  };
+
+  api.get('/', (req, res) => respond(req, res));
+
+  // Comments are open to both sides on any item and never change status. A client
+  // writes into their own thread; the team picks the thread, or all clients.
+  api.post('/items/:no/comments', handle((req) => {
+    const it = findItem(req);
+    const body = text(req.body.text, 'Comment');
+    if (req.role === 'client') addEvent(it, 'comment', 'client', { body, linkId: req.linkId });
+    else addEvent(it, 'comment', 'team', { body, linkId: recipient(req) });
+  }));
+
+  // Opening an item marks its conversation read for this viewer. No broadcast: it
+  // changes nothing anyone else sees.
+  // Typing signals are not stored. A client's reach only the team; the team's reach
+  // the client they are replying to, or every client for a message to all.
+  api.post('/items/:no/typing', (req, res, next) => {
+    try {
+      const it = findItem(req);
+      const stop = req.body.stop === true;
+      if (req.role === 'client') {
+        for (const st of inProject(req.projectId)) if (st.role === 'admin') send(st, 'typing', { item: it.no, from: req.linkId, stop });
+      } else {
+        const to = recipient(req);
+        for (const st of inProject(req.projectId)) {
+          if (st.role === 'client' && (to === null || st.linkId === to)) send(st, 'typing', { item: it.no, stop });
+        }
+      }
+      res.status(204).end();
+    } catch (e) {
+      next(e);
+    }
+  });
+
+  api.post('/items/:no/read', (req, res, next) => {
+    try {
+      const it = findItem(req);
+      const last = db.prepare('SELECT COALESCE(MAX(id), 0) AS id FROM events WHERE item_id = ?').get(it.id).id;
+      db.prepare(`INSERT INTO reads (viewer, item_id, last_event_id) VALUES (?, ?, ?)
+                  ON CONFLICT (viewer, item_id) DO UPDATE SET last_event_id = MAX(last_event_id, excluded.last_event_id)`)
+        .run(viewerOf(req.role, req.linkId), it.id, last);
+      respond(req, res);
+    } catch (e) {
+      next(e);
+    }
+  });
+
+  // ---- client ----
+  api.post('/items/:no/decision', only('client'), handle((req) => {
+    const it = findItem(req);
+    if (it.status !== 'awaiting') throw new HttpError(409, 'not_awaiting', 'This item is not waiting for a decision');
+    if (Number(req.body.version) !== it.version) {
+      throw new HttpError(409, 'stale_version', 'A newer version was submitted. Review it before deciding.');
+    }
+    const decision = req.body.decision;
+    if (decision !== 'approved' && decision !== 'changes') throw new HttpError(400, 'invalid', 'Unknown decision');
+    const body = decision === 'changes' ? text(req.body.reason, 'Reason') : text(req.body.reason, 'Note', { required: false });
+    addEvent(it, 'decision', 'client', { decision, body, linkId: req.linkId });
+    touch(it.id, { status: decision });
+  }));
+
+  // Undo only reaches the decision on the current version, before the team resubmits.
+  api.post('/items/:no/undo', only('client'), handle((req) => {
+    const it = findItem(req);
+    if (it.status !== 'approved' && it.status !== 'changes') throw new HttpError(409, 'nothing_to_undo', 'Nothing to undo');
+    const last = db.prepare(`SELECT id, link_id FROM events WHERE item_id = ? AND version = ? AND kind = 'decision' AND undone = 0
+                             ORDER BY id DESC LIMIT 1`).get(it.id, it.version);
+    if (last && last.link_id !== req.linkId) {
+      throw new HttpError(403, 'not_yours', 'Another client made this decision, so only they can undo it.');
+    }
+    if (last) db.prepare('UPDATE events SET undone = 1 WHERE id = ?').run(last.id);
+    touch(it.id, { status: 'awaiting' });
+  }));
+
+  // ---- admin ----
+  api.post('/items', only('admin'), handle((req) => {
+    const next = db.prepare('SELECT COALESCE(MAX(no), 0) + 1 AS n FROM items WHERE project_id = ?').get(req.projectId).n;
+    db.prepare('INSERT INTO items (project_id, no, site, title, info, stage, pct) VALUES (?, ?, ?, ?, ?, ?, ?)').run(
+      req.projectId, next,
+      text(req.body.site, 'Site', { max: 120 }), text(req.body.title, 'Title', { max: 300 }),
+      text(req.body.info, 'Update', { required: false }),
+      stage(req.body.stage ?? 'In progress'), pct(req.body.pct ?? 0)
+    );
+  }));
+
+  const fields = (b) => ({ info: text(b.info, 'Update', { required: false }), stage: stage(b.stage), pct: pct(b.pct) });
+
+  // Plain saves are for drafts and items the client is still reviewing.
+  // A decided item only changes by going back to the client as a new version.
+  api.patch('/items/:no', only('admin'), handle((req) => {
+    const it = findItem(req);
+    if (it.status === 'approved' || it.status === 'changes') {
+      throw new HttpError(409, 'decided', 'The client has decided on this version. Resubmit to change it.');
+    }
+    touch(it.id, fields(req.body));
+  }));
+
+  api.post('/items/:no/submit', only('admin'), handle((req) => {
+    const it = findItem(req);
+    if (it.status !== 'draft') throw new HttpError(409, 'already_submitted', 'Already submitted');
+    const f = fields({ ...req.body, stage: 'Submitted' });
+    touch(it.id, { ...f, status: 'awaiting', version: 1, submitted_at: new Date().toISOString(), change_note: '' });
+    addEvent(it, 'submitted', 'team', { version: 1 });
+  }));
+
+  api.post('/items/:no/resubmit', only('admin'), handle((req) => {
+    const it = findItem(req);
+    if (it.status !== 'approved' && it.status !== 'changes') {
+      throw new HttpError(409, 'not_decided', 'Only a decided item can go back as a new version');
+    }
+    const version = it.version + 1;
+    const note = text(req.body.changeNote, 'What changed', { required: false });
+    touch(it.id, { ...fields(req.body), status: 'awaiting', version, submitted_at: new Date().toISOString(), change_note: note });
+    addEvent(it, 'submitted', 'team', { version, body: note });
+  }));
+
+  // ---- files ----
+  // The team attaches files to an item; everyone who can see the item can open them.
+  api.post('/items/:no/files', only('admin'), express.raw({ type: () => true, limit: MAX_FILE }), (req, res, next) => {
+    let stored = null;
+    try {
+      const it = findItem(req);
+      let name;
+      try { name = decodeURIComponent(req.get('x-file-name')); } catch { name = ''; }
+      name = name.replace(/[\u0000-\u001f\u007f/\\]/g, '').trim().slice(0, 200);
+      if (!name) throw new HttpError(400, 'invalid', 'The file needs a name');
+      const body = Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0);
+      if (!body.length) throw new HttpError(400, 'invalid', `${name} is empty`);
+      const declared = String(req.get('x-file-type') || '').toLowerCase();
+      const type = /^[a-z0-9.+-]+\/[a-z0-9.+-]+$/.test(declared) ? declared : 'application/octet-stream';
+      const count = db.prepare('SELECT COUNT(*) AS n FROM files WHERE item_id = ?').get(it.id).n;
+      if (count >= MAX_FILES) throw new HttpError(409, 'too_many_files', `An item can hold ${MAX_FILES} files. Remove one first.`);
+      stored = randomBytes(16).toString('hex');
+      writeFileSync(join(filesDir, stored), body);
+      db.prepare('INSERT INTO files (item_id, name, type, size, stored) VALUES (?, ?, ?, ?, ?)').run(it.id, name, type, body.length, stored);
+      stored = null;
+      notify(req.projectId);
+      respond(req, res);
+    } catch (e) {
+      if (stored) try { unlinkSync(join(filesDir, stored)); } catch { /* never written */ }
+      next(e);
+    }
+  });
+
+  const findFile = (req) => {
+    const id = Number(req.params.id);
+    const f = Number.isInteger(id) && db.prepare(`SELECT f.*, i.no FROM files f JOIN items i ON i.id = f.item_id
+                                                  WHERE f.id = ? AND i.project_id = ?`).get(id, req.projectId);
+    if (!f) throw new HttpError(404, 'not_found', 'File not found');
+    return f;
+  };
+
+  api.delete('/items/:no/files/:id', only('admin'), (req, res, next) => {
+    try {
+      const f = findFile(req);
+      if (f.no !== Number(req.params.no)) throw new HttpError(404, 'not_found', 'File not found');
+      db.prepare('DELETE FROM files WHERE id = ?').run(f.id);
+      try { unlinkSync(join(filesDir, f.stored)); } catch { /* already gone */ }
+      notify(req.projectId);
+      respond(req, res);
+    } catch (e) {
+      next(e);
+    }
+  });
+
+  // Viewable types open inline in the viewer; ?download=1, or any other type, downloads.
+  api.get('/files/:id', (req, res, next) => {
+    try {
+      const f = findFile(req);
+      const view = VIEWABLE[f.type];
+      const inline = !!view && req.query.download !== '1';
+      res.set({
+        'Content-Type': inline ? view : view || 'application/octet-stream',
+        'Content-Disposition': contentDisposition(inline ? 'inline' : 'attachment', f.name),
+        'Cache-Control': 'private, no-store'
+      });
+      // Images and text cannot run anything, and the sandbox makes sure. A PDF is left
+      // out because the browser's PDF viewer refuses to run inside a sandbox.
+      if (inline && f.type !== 'application/pdf') res.set('Content-Security-Policy', "sandbox; default-src 'none'; img-src 'self'; style-src 'unsafe-inline'");
+      res.sendFile(join(filesDir, f.stored), { cacheControl: false, lastModified: false }, (err) => {
+        if (err && !res.headersSent) next(new HttpError(404, 'not_found', 'File not found'));
+      });
+    } catch (e) {
+      next(e);
+    }
+  });
+
+  // ---- client access (admin) ----
+  const findLink = (req) => {
+    const id = Number(req.params.id);
+    const l = Number.isInteger(id) && db.prepare("SELECT * FROM links WHERE id = ? AND project_id = ? AND role = 'client'").get(id, req.projectId);
+    if (!l) throw new HttpError(404, 'not_found', 'Link not found');
+    return l;
+  };
+  const days = (v, fallback) => {
+    const n = v === undefined || v === null || v === '' ? fallback : Number(v);
+    if (!Number.isInteger(n) || n < 1 || n > 365) throw new HttpError(400, 'invalid', 'Choose between 1 and 365 days');
+    return n;
+  };
+
+  api.post('/links', only('admin'), handle((req) => {
+    createClientLink(db, req.projectId, { label: text(req.body.label, 'Client name', { max: 80 }), days: days(req.body.days, DEFAULT_DAYS) });
+  }));
+
+  // Extend by a number of days from the later of now and the current expiry, or set
+  // an exact last day (YYYY-MM-DD, valid to the end of that day).
+  api.post('/links/:id/expiry', only('admin'), handle((req) => {
+    const l = findLink(req);
+    let until;
+    if (req.body.until) {
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(req.body.until)) throw new HttpError(400, 'invalid', 'Pick a date');
+      until = Date.parse(`${req.body.until}T23:59:59.999Z`);
+      if (!Number.isFinite(until) || until <= Date.now()) throw new HttpError(400, 'invalid', 'Pick a date in the future');
+    } else {
+      const from = Math.max(Date.now(), Date.parse(l.expires_at) || 0);
+      until = from + days(req.body.days, DEFAULT_DAYS) * DAY;
+    }
+    db.prepare('UPDATE links SET expires_at = ? WHERE id = ?').run(new Date(until).toISOString(), l.id);
+  }));
+
+  api.post('/links/:id/revoke', only('admin'), handle((req) => {
+    const l = findLink(req);
+    db.prepare("UPDATE links SET active = 0, revoked_at = strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id = ?").run(l.id);
+    endLinkSessions(l.id);
+    closeLinkStreams(l.id);
+  }));
+
+  // Reactivating an expired link also gives it a fresh 30 days.
+  api.post('/links/:id/reactivate', only('admin'), handle((req) => {
+    const l = findLink(req);
+    const expired = !l.expires_at || Date.parse(l.expires_at) <= Date.now();
+    const expires = expired ? new Date(Date.now() + DEFAULT_DAYS * DAY).toISOString() : l.expires_at;
+    db.prepare('UPDATE links SET active = 1, revoked_at = NULL, expires_at = ? WHERE id = ?').run(expires, l.id);
+  }));
+
+  // A new code signs the client out; they sign in again with the new one.
+  api.post('/links/:id/code', only('admin'), handle((req) => {
+    const l = findLink(req);
+    db.prepare('UPDATE links SET code = ? WHERE id = ?').run(newCode(), l.id);
+    endLinkSessions(l.id);
+    closeLinkStreams(l.id);
+  }));
+
+  app.use('/api/p', api);
+
+  app.use('/api', (req, res) => res.status(404).json({ error: 'not_found' }));
+
+  if (webDist && existsSync(webDist)) {
+    app.use(express.static(webDist, { index: false, maxAge: '1h' }));
+    app.get('*', (req, res) => res.sendFile(join(webDist, 'index.html')));
+  }
+
+  app.use((err, req, res, next) => {
+    if (err instanceof HttpError) return res.status(err.status).json({ error: err.code, message: err.message });
+    if (err.type === 'entity.parse.failed') return res.status(400).json({ error: 'invalid', message: 'Bad JSON' });
+    if (err.type === 'entity.too.large') return res.status(413).json({ error: 'too_large', message: 'Files can be up to 25 MB each' });
+    console.error(err);
+    res.status(500).json({ error: 'server_error', message: 'Something went wrong' });
+  });
+
+  return app;
+}

@@ -1,0 +1,32 @@
+{
+  "name": "project-manager",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Project review: the team posts item updates, the client approves or requests changes through a private link.",
+  "license": "Apache-2.0",
+  "engines": {
+    "node": ">=22.13"
+  },
+  "scripts": {
+    "dev": "concurrently -n server,web -c blue,green \"npm:dev:server\" \"npm:dev:web\"",
+    "dev:server": "node --watch --disable-warning=ExperimentalWarning server/index.js --dev",
+    "dev:web": "vite",
+    "build": "vite build",
+    "start": "node --disable-warning=ExperimentalWarning server/index.js",
+    "seed": "node --disable-warning=ExperimentalWarning server/seed.js",
+    "links": "node --disable-warning=ExperimentalWarning server/links.js",
+    "test": "node --disable-warning=ExperimentalWarning --test \"server/**/*.test.js\""
+  },
+  "dependencies": {
+    "express": "^4.21.2"
+  },
+  "devDependencies": {
+    "@tanstack/react-query": "^5.62.0",
+    "@vitejs/plugin-react": "^4.3.4",
+    "concurrently": "^9.1.0",
+    "react": "^18.3.1",
+    "react-dom": "^18.3.1",
+    "vite": "^5.4.11"
+  }
+}

@@ -1,0 +1,11 @@
+node_modules
+dist
+web/dist
+data
+.git
+.github
+.env
+*.db
+*.db-wal
+*.db-shm
+web/loader.preview.html
