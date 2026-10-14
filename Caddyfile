@@ -1,3 +1,8 @@
+{
+	# Clients send no SNI when connecting to a bare IP address; use this site's certificate then.
+	default_sni {$DOMAIN}
+}
+
 {$DOMAIN} {
 	# Let's Encrypt. A bare IP address needs ACME_PROFILE=shortlived (6-day certificates,
 	# renewed automatically); a domain name uses the default "classic" profile.

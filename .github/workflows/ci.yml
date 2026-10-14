@@ -100,5 +100,6 @@ jobs:
             export IMAGE='$IMAGE'
             docker compose pull app
             docker compose up -d --wait
+            docker compose exec -T caddy caddy reload --config /etc/caddy/Caddyfile
             docker image prune -f >/dev/null
             docker compose ps"
