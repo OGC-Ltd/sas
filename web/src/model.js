@@ -17,7 +17,7 @@ export const isSubmitted = (it) => it.version > 0;
 // Where an item sits on the "work status" bar: review state wins over work stage.
 export function bucketOf(it) {
   if (it.status === 'awaiting') return 'Awaiting client';
-  if (it.status === 'approved' || it.status === 'changes') return 'Client decided';
+  if (it.status === 'approved' || it.status === 'changes' || it.status === 'rejected') return 'Client decided';
   return ['Complete', 'Testing', 'Ready to submit'].includes(it.stage) ? it.stage : 'In progress';
 }
 
@@ -56,7 +56,8 @@ export const liveEvents = (it) => it.events.filter((e) => !e.undone);
 export function latestChangeRequest(it) {
   const d = liveEvents(it).filter((e) => e.kind === 'decision' && e.version === it.version);
   const last = d[d.length - 1];
-  return last && last.decision === 'changes' ? last : null;
+  // A change request or a rejection: both carry the client's reason.
+  return last && last.decision !== 'approved' ? last : null;
 }
 
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];

@@ -15,9 +15,17 @@ const SESSION_MAX_AGE = 400 * 24 * 60 * 60;
 const LOCK_MS = 15 * 60 * 1000;
 const MAX_LINK_FAILS = 5;
 const MAX_IP_FAILS = 10;
+// The client's three outcomes on a submitted version.
+const DECIDED = new Set(['approved', 'changes', 'rejected']);
 // Attachments: up to 25 MB each and 30 per item.
 const MAX_FILE = 25 * 1024 * 1024;
 const MAX_FILES = 30;
+// Client feedback: a few links and files per entry, each link a plain http(s) URL.
+const MAX_FEEDBACK_FILES = 10;
+const MAX_FEEDBACK_LINKS = 10;
+// Chat: up to 10 files on one message, and one message reaches at most 200 clients.
+const MAX_CHAT_FILES = 10;
+const MAX_RECIPIENTS = 200;
 // Types a browser can show safely in the viewer. Anything else, including HTML and
 // SVG (which can carry script), is only ever served as a download.
 const VIEWABLE = {
@@ -90,6 +98,59 @@ function eventFor(e, role, linkId) {
   if (e.kind === 'decision') return { ...row, text: '', other: true };
   return null;
 }
+// The links on a feedback entry: http(s) only, so nothing typed can become a script URL.
+function feedbackLinks(v) {
+  if (v === undefined || v === null) return [];
+  if (!Array.isArray(v)) throw new HttpError(400, 'invalid', 'Links must be a list');
+  const out = [];
+  for (const raw of v) {
+    const s = typeof raw === 'string' ? raw.trim() : '';
+    if (!s) continue;
+    let u;
+    try { u = new URL(/^[a-z][a-z0-9+.-]*:/i.test(s) ? s : `https://${s}`); } catch { u = null; }
+    if (!u || (u.protocol !== 'https:' && u.protocol !== 'http:') || !u.hostname.includes('.') || s.length > 500) {
+      throw new HttpError(400, 'invalid', `${s.slice(0, 60)} is not a web link`);
+    }
+    if (!out.includes(u.href)) out.push(u.href);
+  }
+  if (out.length > MAX_FEEDBACK_LINKS) throw new HttpError(400, 'invalid', `Add up to ${MAX_FEEDBACK_LINKS} links`);
+  return out;
+}
+
+// Messages this viewer may see, with their files, and what is unread. A client sees
+// their own conversation and messages to every client. The team sees everything; a
+// message sent to several clients is one row per client, tied by batch, and unread is
+// counted per client conversation.
+function chatFor(db, projectId, role, linkId) {
+  const rows = db.prepare(`SELECT m.*, l.label AS link_label FROM messages m LEFT JOIN links l ON l.id = m.link_id
+                           WHERE m.project_id = ? ${role === 'admin' ? '' : 'AND (m.link_id IS NULL OR m.link_id = ?)'} ORDER BY m.id`)
+    .all(...(role === 'admin' ? [projectId] : [projectId, linkId]));
+  const files = {};
+  for (const f of db.prepare('SELECT * FROM message_files WHERE project_id = ? AND staged_by IS NULL ORDER BY id').all(projectId)) {
+    (files[f.batch] ||= []).push(messageFileRow(f));
+  }
+  const marks = new Map(db.prepare('SELECT viewer, last_message_id FROM message_reads WHERE project_id = ?').all(projectId)
+    .map((r) => [r.viewer, r.last_message_id]));
+  const threadUnread = {};
+  let unread = 0;
+  const messages = rows.map((m) => {
+    const row = { id: m.id, author: m.author, text: m.text, at: m.created_at, files: files[m.batch] || [] };
+    if (role === 'admin') {
+      if (m.author === 'client' && m.id > (marks.get(`admin@${m.link_id}`) || 0)) {
+        threadUnread[m.link_id] = (threadUnread[m.link_id] || 0) + 1;
+        unread += 1;
+      }
+      return { ...row, batch: m.batch, thread: m.link_id ?? null, threadLabel: m.link_id ? m.link_label : null };
+    }
+    if (m.author === 'team' && m.id > (marks.get(`link:${linkId}`) || 0)) unread += 1;
+    return { ...row, broadcast: m.link_id === null };
+  });
+  return role === 'admin' ? { messages, unread, threadUnread } : { messages, unread };
+}
+function messageFileRow(f) {
+  return { ...fileRow(f), chat: true };
+}
+
 export const viewerOf = (role, linkId) => (role === 'admin' ? 'admin' : `link:${linkId}`);
 
 export function snapshot(db, projectId, role, linkId = null) {
@@ -98,24 +159,43 @@ export function snapshot(db, projectId, role, linkId = null) {
   const events = db.prepare(`SELECT e.*, i.no, l.label AS link_label FROM events e
                              JOIN items i ON i.id = e.item_id LEFT JOIN links l ON l.id = e.link_id
                              WHERE i.project_id = ? ORDER BY e.id`).all(projectId);
-  const read = new Map(db.prepare('SELECT item_id, last_event_id FROM reads WHERE viewer = ?')
-    .all(viewerOf(role, linkId)).map((r) => [r.item_id, r.last_event_id]));
+  // Read marks on items, one per viewer and item: decisions and feedback.
+  const viewer = viewerOf(role, linkId);
+  const marks = db.prepare('SELECT item_id, last_event_id, last_feedback_id FROM reads WHERE viewer = ?').all(viewer);
+  const mark = new Map(marks.map((r) => [r.item_id, r]));
+  const readAt = (itemId) => mark.get(itemId)?.last_event_id || 0;
+  const readFeedback = (itemId) => mark.get(itemId)?.last_feedback_id || 0;
+  // Files: the team's review files per item, feedback files per entry.
+  const files = {};
+  const feedbackFiles = {};
+  for (const f of db.prepare(`SELECT f.* FROM files f JOIN items i ON i.id = f.item_id
+                              WHERE i.project_id = ? ORDER BY f.id`).all(projectId)) {
+    if (f.feedback_id) (feedbackFiles[f.feedback_id] ||= []).push(fileRow(f));
+    else (files[f.item_id] ||= []).push(fileRow(f));
+  }
   const byNo = {};
   const unread = {};
   for (const e of events) {
     const row = eventFor(e, role, linkId);
     if (!row) continue;
     (byNo[e.no] ||= []).push(row);
-    // Unread = messages and decisions from the other side since this viewer last opened the item.
+    // Unread on an item = what the other side did since this viewer last opened it
+    // (for the team, a client's decision).
     const fromOther = role === 'admin' ? e.author === 'client' : e.author === 'team';
-    if (fromOther && e.kind !== 'submitted' && !e.undone && e.id > (read.get(e.item_id) || 0)) {
-      unread[e.no] = (unread[e.no] || 0) + 1;
-    }
+    if (fromOther && e.kind !== 'submitted' && !e.undone && e.id > readAt(e.item_id)) unread[e.no] = (unread[e.no] || 0) + 1;
   }
-  const files = {};
-  for (const f of db.prepare(`SELECT f.* FROM files f JOIN items i ON i.id = f.item_id
-                              WHERE i.project_id = ? ORDER BY f.id`).all(projectId)) {
-    (files[f.item_id] ||= []).push(fileRow(f));
+  const feedbackUnread = {};
+  // Feedback: the team sees every client's, a client only their own.
+  const feedback = {};
+  const fbRows = db.prepare(`SELECT fb.*, i.no, l.label AS link_label FROM feedback fb
+                             JOIN items i ON i.id = fb.item_id LEFT JOIN links l ON l.id = fb.link_id
+                             WHERE i.project_id = ? ${role === 'admin' ? '' : 'AND fb.link_id = ?'} ORDER BY fb.id`)
+    .all(...(role === 'admin' ? [projectId] : [projectId, linkId]));
+  for (const fb of fbRows) {
+    const row = { id: fb.id, version: fb.version, text: fb.text, links: JSON.parse(fb.links), at: fb.created_at, files: feedbackFiles[fb.id] || [] };
+    (feedback[fb.no] ||= []).push(role === 'admin' ? { ...row, thread: fb.link_id, from: fb.link_label } : { ...row, mine: true });
+    // New feedback counts as unread for the team, like a new message.
+    if (role === 'admin' && fb.id > readFeedback(fb.item_id)) feedbackUnread[fb.no] = (feedbackUnread[fb.no] || 0) + 1;
   }
   const sites = [];
   for (const i of items) if (!sites.includes(i.site)) sites.push(i.site);
@@ -124,7 +204,11 @@ export function snapshot(db, projectId, role, linkId = null) {
     project: { title: project.title, updateLabel: project.update_label, sourceNote: project.source_note },
     sites,
     stages: STAGES,
-    items: items.map((r) => ({ ...itemRow(r), unread: unread[r.no] || 0, events: byNo[r.no] || [], files: files[r.id] || [] }))
+    items: items.map((r) => ({
+      ...itemRow(r), unread: unread[r.no] || 0, events: byNo[r.no] || [], files: files[r.id] || [], feedback: feedback[r.no] || [],
+      ...(role === 'admin' ? { feedbackUnread: feedbackUnread[r.no] || 0 } : {})
+    })),
+    chat: chatFor(db, projectId, role, linkId)
   };
   if (role === 'admin') {
     out.links = db.prepare("SELECT * FROM links WHERE project_id = ? AND role = 'client' ORDER BY id DESC")
@@ -195,7 +279,7 @@ export function createApp(db, { webDist, filesDir = mkdtempSync(join(tmpdir(), '
   // Writes must be JSON. A cross-site form cannot send that without a CORS preflight,
   // so the session cookie cannot be ridden from another site. A file upload is raw
   // bytes instead, and carries an X-File-Name header, which needs the same preflight.
-  const isUpload = (req) => req.method === 'POST' && /^\/p\/items\/\d+\/files$/.test(req.path) && !!req.get('x-file-name');
+  const isUpload = (req) => req.method === 'POST' && /^\/p\/(items\/\d+\/(feedback\/\d+\/)?files|chat\/files)$/.test(req.path) && !!req.get('x-file-name');
   app.use('/api', (req, res, next) => {
     if (req.method !== 'GET' && req.method !== 'HEAD' && !isUpload(req) && !req.is('application/json')) {
       return next(new HttpError(415, 'unsupported', 'Send JSON'));
@@ -446,41 +530,79 @@ export function createApp(db, { webDist, filesDir = mkdtempSync(join(tmpdir(), '
       next(e);
     }
   };
-  // A team message goes to one client's thread, or to every client ('all').
-  const recipient = (req) => {
+  // A team message goes to every client ('all': one row, no thread), or to the clients
+  // named (one row in each client's own thread, so each sees only their copy).
+  const recipients = (req) => {
     const to = req.body.to;
-    if (to === 'all') return null;
-    const id = Number(to);
-    const ok = Number.isInteger(id) && db.prepare("SELECT 1 FROM links WHERE id = ? AND project_id = ? AND role = 'client'").get(id, req.projectId);
-    if (!ok) throw new HttpError(400, 'invalid', 'Choose who the reply is for');
-    return id;
+    if (to === 'all') return [null];
+    const ids = [...new Set((Array.isArray(to) ? to : [to]).map(Number))];
+    const known = db.prepare("SELECT 1 FROM links WHERE id = ? AND project_id = ? AND role = 'client'");
+    if (!ids.length || ids.length > MAX_RECIPIENTS || ids.some((id) => !Number.isInteger(id) || !known.get(id, req.projectId))) {
+      throw new HttpError(400, 'invalid', 'Choose who the message is for');
+    }
+    return ids;
+  };
+  // Files this viewer uploaded for the message they are about to send.
+  const stagedFiles = (req) => {
+    const ids = req.body.files;
+    if (ids === undefined || ids === null) return [];
+    if (!Array.isArray(ids) || ids.length > MAX_CHAT_FILES) throw new HttpError(400, 'invalid', `Attach up to ${MAX_CHAT_FILES} files`);
+    const get = db.prepare('SELECT id FROM message_files WHERE id = ? AND project_id = ? AND staged_by = ?');
+    return [...new Set(ids.map(Number))].map((id) => {
+      const f = Number.isInteger(id) && get.get(id, req.projectId, viewerOf(req.role, req.linkId));
+      if (!f) throw new HttpError(400, 'invalid', 'An attachment is missing. Attach it again.');
+      return f.id;
+    });
   };
 
   api.get('/', (req, res) => respond(req, res));
 
-  // Comments are open to both sides on any item and never change status. A client
-  // writes into their own thread; the team picks the thread, or all clients.
-  api.post('/items/:no/comments', handle((req) => {
-    const it = findItem(req);
-    const body = text(req.body.text, 'Comment');
-    if (req.role === 'client') addEvent(it, 'comment', 'client', { body, linkId: req.linkId });
-    else addEvent(it, 'comment', 'team', { body, linkId: recipient(req) });
-  }));
-
-  // Opening an item marks its conversation read for this viewer. No broadcast: it
+  // Opening an item marks it read for this viewer: 'feedback' reads the team's feedback
+  // list, no scope reads the whole item (decisions and feedback). No broadcast: it
   // changes nothing anyone else sees.
-  // Typing signals are not stored. A client's reach only the team; the team's reach
-  // the client they are replying to, or every client for a message to all.
-  api.post('/items/:no/typing', (req, res, next) => {
+  api.post('/items/:no/read', (req, res, next) => {
     try {
       const it = findItem(req);
+      const scope = req.body?.scope;
+      const last = db.prepare('SELECT COALESCE(MAX(id), 0) AS id FROM events WHERE item_id = ?').get(it.id).id;
+      const lastFeedback = db.prepare('SELECT COALESCE(MAX(id), 0) AS id FROM feedback WHERE item_id = ?').get(it.id).id;
+      db.prepare(`INSERT INTO reads (viewer, item_id, last_event_id, last_feedback_id) VALUES (?, ?, ?, ?)
+                  ON CONFLICT (viewer, item_id) DO UPDATE SET last_event_id = MAX(last_event_id, excluded.last_event_id),
+                                                              last_feedback_id = MAX(last_feedback_id, excluded.last_feedback_id)`)
+        .run(viewerOf(req.role, req.linkId), it.id, scope === 'feedback' ? 0 : last, lastFeedback);
+      respond(req, res);
+    } catch (e) {
+      next(e);
+    }
+  });
+
+  // ---- messages ----
+  // Messaging stands apart from items. A client writes to the team; the team writes to
+  // one client, several (each gets a private copy in their own conversation), or every
+  // client. A message may be only files: they are uploaded first, then sent with it.
+  api.post('/chat/messages', handle((req) => {
+    const attached = stagedFiles(req);
+    const body = text(req.body.text, 'Message', { required: !attached.length });
+    const batch = randomBytes(8).toString('hex');
+    const add = db.prepare('INSERT INTO messages (project_id, link_id, author, text, batch) VALUES (?, ?, ?, ?, ?)');
+    if (req.role === 'client') add.run(req.projectId, req.linkId, 'client', body, batch);
+    else for (const linkId of recipients(req)) add.run(req.projectId, linkId, 'team', body, batch);
+    const take = db.prepare('UPDATE message_files SET batch = ?, staged_by = NULL WHERE id = ?');
+    for (const id of attached) take.run(batch, id);
+  }));
+
+  // Typing signals are not stored. A client's reach only the team; the team's reach
+  // the clients they are writing to.
+  api.post('/chat/typing', (req, res, next) => {
+    try {
       const stop = req.body.stop === true;
       if (req.role === 'client') {
-        for (const st of inProject(req.projectId)) if (st.role === 'admin') send(st, 'typing', { item: it.no, from: req.linkId, stop });
+        for (const st of inProject(req.projectId)) if (st.role === 'admin') send(st, 'typing', { from: req.linkId, stop });
       } else {
-        const to = recipient(req);
+        const to = recipients(req);
+        const all = to.includes(null);
         for (const st of inProject(req.projectId)) {
-          if (st.role === 'client' && (to === null || st.linkId === to)) send(st, 'typing', { item: it.no, stop });
+          if (st.role === 'client' && (all || to.includes(st.linkId))) send(st, 'typing', { stop });
         }
       }
       res.status(204).end();
@@ -489,13 +611,19 @@ export function createApp(db, { webDist, filesDir = mkdtempSync(join(tmpdir(), '
     }
   });
 
-  api.post('/items/:no/read', (req, res, next) => {
+  // Reading: a client reads their conversation; the team names the client (or several,
+  // for a group view) whose conversation is on screen.
+  api.post('/chat/read', (req, res, next) => {
     try {
-      const it = findItem(req);
-      const last = db.prepare('SELECT COALESCE(MAX(id), 0) AS id FROM events WHERE item_id = ?').get(it.id).id;
-      db.prepare(`INSERT INTO reads (viewer, item_id, last_event_id) VALUES (?, ?, ?)
-                  ON CONFLICT (viewer, item_id) DO UPDATE SET last_event_id = MAX(last_event_id, excluded.last_event_id)`)
-        .run(viewerOf(req.role, req.linkId), it.id, last);
+      const last = db.prepare('SELECT COALESCE(MAX(id), 0) AS id FROM messages WHERE project_id = ?').get(req.projectId).id;
+      const save = db.prepare(`INSERT INTO message_reads (project_id, viewer, last_message_id) VALUES (?, ?, ?)
+                  ON CONFLICT (project_id, viewer) DO UPDATE SET last_message_id = MAX(last_message_id, excluded.last_message_id)`);
+      if (req.role === 'client') save.run(req.projectId, viewerOf('client', req.linkId), last);
+      else {
+        const threads = [].concat(req.body?.thread ?? []).map(Number);
+        if (!threads.length || threads.length > MAX_RECIPIENTS || threads.some((t) => !Number.isInteger(t))) throw new HttpError(400, 'invalid', 'Name the conversation');
+        for (const t of threads) save.run(req.projectId, `admin@${t}`, last);
+      }
       respond(req, res);
     } catch (e) {
       next(e);
@@ -510,8 +638,9 @@ export function createApp(db, { webDist, filesDir = mkdtempSync(join(tmpdir(), '
       throw new HttpError(409, 'stale_version', 'A newer version was submitted. Review it before deciding.');
     }
     const decision = req.body.decision;
-    if (decision !== 'approved' && decision !== 'changes') throw new HttpError(400, 'invalid', 'Unknown decision');
-    const body = decision === 'changes' ? text(req.body.reason, 'Reason') : text(req.body.reason, 'Note', { required: false });
+    if (!DECIDED.has(decision)) throw new HttpError(400, 'invalid', 'Unknown decision');
+    // Saying no always comes with a reason the team can act on.
+    const body = decision === 'approved' ? text(req.body.reason, 'Note', { required: false }) : text(req.body.reason, 'Reason');
     addEvent(it, 'decision', 'client', { decision, body, linkId: req.linkId });
     touch(it.id, { status: decision });
   }));
@@ -519,7 +648,7 @@ export function createApp(db, { webDist, filesDir = mkdtempSync(join(tmpdir(), '
   // Undo only reaches the decision on the current version, before the team resubmits.
   api.post('/items/:no/undo', only('client'), handle((req) => {
     const it = findItem(req);
-    if (it.status !== 'approved' && it.status !== 'changes') throw new HttpError(409, 'nothing_to_undo', 'Nothing to undo');
+    if (!DECIDED.has(it.status)) throw new HttpError(409, 'nothing_to_undo', 'Nothing to undo');
     const last = db.prepare(`SELECT id, link_id FROM events WHERE item_id = ? AND version = ? AND kind = 'decision' AND undone = 0
                              ORDER BY id DESC LIMIT 1`).get(it.id, it.version);
     if (last && last.link_id !== req.linkId) {
@@ -546,7 +675,7 @@ export function createApp(db, { webDist, filesDir = mkdtempSync(join(tmpdir(), '
   // A decided item only changes by going back to the client as a new version.
   api.patch('/items/:no', only('admin'), handle((req) => {
     const it = findItem(req);
-    if (it.status === 'approved' || it.status === 'changes') {
+    if (DECIDED.has(it.status)) {
       throw new HttpError(409, 'decided', 'The client has decided on this version. Resubmit to change it.');
     }
     touch(it.id, fields(req.body));
@@ -562,7 +691,7 @@ export function createApp(db, { webDist, filesDir = mkdtempSync(join(tmpdir(), '
 
   api.post('/items/:no/resubmit', only('admin'), handle((req) => {
     const it = findItem(req);
-    if (it.status !== 'approved' && it.status !== 'changes') {
+    if (!DECIDED.has(it.status)) {
       throw new HttpError(409, 'not_decided', 'Only a decided item can go back as a new version');
     }
     const version = it.version + 1;
@@ -573,28 +702,134 @@ export function createApp(db, { webDist, filesDir = mkdtempSync(join(tmpdir(), '
 
   // ---- files ----
   // The team attaches files to an item; everyone who can see the item can open them.
-  api.post('/items/:no/files', only('admin'), express.raw({ type: () => true, limit: MAX_FILE }), (req, res, next) => {
+  // ---- client feedback ----
+  // Notes and recommendations, apart from the conversation. A client writes, reads and
+  // removes only their own; the team reads everyone's. Files follow the entry.
+  const findFeedback = (req, it) => {
+    const id = Number(req.params.id);
+    const fb = Number.isInteger(id) && db.prepare('SELECT * FROM feedback WHERE id = ? AND item_id = ?').get(id, it.id);
+    if (!fb || (req.role === 'client' && fb.link_id !== req.linkId)) throw new HttpError(404, 'not_found', 'Feedback not found');
+    return fb;
+  };
+
+  api.post('/items/:no/feedback', only('client'), handle((req) => {
+    const it = findItem(req);
+    const body = text(req.body.text, 'Feedback');
+    const links = feedbackLinks(req.body.links);
+    db.prepare('INSERT INTO feedback (item_id, link_id, version, text, links) VALUES (?, ?, ?, ?, ?)')
+      .run(it.id, req.linkId, it.version, body, JSON.stringify(links));
+  }));
+
+  api.delete('/items/:no/feedback/:id', only('client'), (req, res, next) => {
+    try {
+      const fb = findFeedback(req, findItem(req));
+      const gone = db.prepare('SELECT stored FROM files WHERE feedback_id = ?').all(fb.id);
+      tx(db, () => {
+        db.prepare('DELETE FROM files WHERE feedback_id = ?').run(fb.id);
+        db.prepare('DELETE FROM feedback WHERE id = ?').run(fb.id);
+      });
+      for (const f of gone) try { unlinkSync(join(filesDir, f.stored)); } catch { /* already gone */ }
+      notify(req.projectId);
+      respond(req, res);
+    } catch (e) {
+      next(e);
+    }
+  });
+
+  // One raw file into an item (the team's review files) or into a client's feedback entry.
+  // The name, type and bytes of a raw upload. Nothing typed ever becomes a path.
+  const rawFile = (req) => {
+    let name;
+    try { name = decodeURIComponent(req.get('x-file-name')); } catch { name = ''; }
+    name = name.replace(/[\u0000-\u001f\u007f/\\]/g, '').trim().slice(0, 200);
+    if (!name) throw new HttpError(400, 'invalid', 'The file needs a name');
+    const body = Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0);
+    if (!body.length) throw new HttpError(400, 'invalid', `${name} is empty`);
+    const declared = String(req.get('x-file-type') || '').toLowerCase();
+    const type = /^[a-z0-9.+-]+\/[a-z0-9.+-]+$/.test(declared) ? declared : 'application/octet-stream';
+    return { name, type, body };
+  };
+  // kind: 'item' or 'feedback'.
+  const saveUpload = (req, res, next, kind) => {
     let stored = null;
     try {
       const it = findItem(req);
-      let name;
-      try { name = decodeURIComponent(req.get('x-file-name')); } catch { name = ''; }
-      name = name.replace(/[\u0000-\u001f\u007f/\\]/g, '').trim().slice(0, 200);
-      if (!name) throw new HttpError(400, 'invalid', 'The file needs a name');
-      const body = Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0);
-      if (!body.length) throw new HttpError(400, 'invalid', `${name} is empty`);
-      const declared = String(req.get('x-file-type') || '').toLowerCase();
-      const type = /^[a-z0-9.+-]+\/[a-z0-9.+-]+$/.test(declared) ? declared : 'application/octet-stream';
-      const count = db.prepare('SELECT COUNT(*) AS n FROM files WHERE item_id = ?').get(it.id).n;
-      if (count >= MAX_FILES) throw new HttpError(409, 'too_many_files', `An item can hold ${MAX_FILES} files. Remove one first.`);
+      const fb = kind === 'feedback' ? findFeedback(req, it) : null;
+      const { name, type, body } = rawFile(req);
+      if (fb) {      } else if (fb) {
+        const count = db.prepare('SELECT COUNT(*) AS n FROM files WHERE feedback_id = ?').get(fb.id).n;
+        if (count >= MAX_FEEDBACK_FILES) throw new HttpError(409, 'too_many_files', `Feedback can hold ${MAX_FEEDBACK_FILES} files.`);
+      } else {
+        const count = db.prepare('SELECT COUNT(*) AS n FROM files WHERE item_id = ? AND feedback_id IS NULL').get(it.id).n;
+        if (count >= MAX_FILES) throw new HttpError(409, 'too_many_files', `An item can hold ${MAX_FILES} files. Remove one first.`);
+      }
       stored = randomBytes(16).toString('hex');
       writeFileSync(join(filesDir, stored), body);
-      db.prepare('INSERT INTO files (item_id, name, type, size, stored) VALUES (?, ?, ?, ?, ?)').run(it.id, name, type, body.length, stored);
+      db.prepare('INSERT INTO files (item_id, name, type, size, stored, feedback_id) VALUES (?, ?, ?, ?, ?, ?)').run(it.id, name, type, body.length, stored, fb?.id ?? null);
       stored = null;
       notify(req.projectId);
       respond(req, res);
     } catch (e) {
       if (stored) try { unlinkSync(join(filesDir, stored)); } catch { /* never written */ }
+      next(e);
+    }
+  };
+  const raw = express.raw({ type: () => true, limit: MAX_FILE });
+  api.post('/items/:no/files', only('admin'), raw, (req, res, next) => saveUpload(req, res, next, 'item'));
+  api.post('/items/:no/feedback/:id/files', only('client'), raw, (req, res, next) => saveUpload(req, res, next, 'feedback'));
+  // A message file goes up before its message, staged: only its uploader sees it. It
+  // answers with the file alone and tells nobody.
+  api.post('/chat/files', raw, (req, res, next) => {
+    let stored = null;
+    try {
+      const { name, type, body } = rawFile(req);
+      const stager = viewerOf(req.role, req.linkId);
+      // Uploads abandoned a day ago (a closed tab) give way to new ones.
+      for (const o of db.prepare("SELECT id, stored FROM message_files WHERE staged_by = ? AND created_at < strftime('%Y-%m-%dT%H:%M:%fZ','now','-1 day')").all(stager)) {
+        db.prepare('DELETE FROM message_files WHERE id = ?').run(o.id);
+        try { unlinkSync(join(filesDir, o.stored)); } catch { /* already gone */ }
+      }
+      const count = db.prepare('SELECT COUNT(*) AS n FROM message_files WHERE project_id = ? AND staged_by = ?').get(req.projectId, stager).n;
+      if (count >= MAX_CHAT_FILES) throw new HttpError(409, 'too_many_files', `A message can carry ${MAX_CHAT_FILES} files.`);
+      stored = randomBytes(16).toString('hex');
+      writeFileSync(join(filesDir, stored), body);
+      const { lastInsertRowid } = db.prepare('INSERT INTO message_files (project_id, staged_by, name, type, size, stored) VALUES (?, ?, ?, ?, ?, ?)')
+        .run(req.projectId, stager, name, type, body.length, stored);
+      stored = null;
+      res.status(201).json({ file: messageFileRow(db.prepare('SELECT * FROM message_files WHERE id = ?').get(lastInsertRowid)) });
+    } catch (e) {
+      if (stored) try { unlinkSync(join(filesDir, stored)); } catch { /* never written */ }
+      next(e);
+    }
+  });
+  const findMessageFile = (req) => {
+    const id = Number(req.params.id);
+    const f = Number.isInteger(id) && db.prepare('SELECT * FROM message_files WHERE id = ? AND project_id = ?').get(id, req.projectId);
+    if (!f) throw new HttpError(404, 'not_found', 'File not found');
+    if (f.staged_by && f.staged_by !== viewerOf(req.role, req.linkId)) throw new HttpError(404, 'not_found', 'File not found');
+    // A sent file opens for whoever can see its message: the team, or a client it reached.
+    if (!f.staged_by && req.role === 'client'
+      && !db.prepare('SELECT 1 FROM messages WHERE batch = ? AND (link_id IS NULL OR link_id = ?)').get(f.batch, req.linkId)) {
+      throw new HttpError(404, 'not_found', 'File not found');
+    }
+    return f;
+  };
+  // Takes back a staged file before the message goes.
+  api.delete('/chat/files/:id', (req, res, next) => {
+    try {
+      const f = findMessageFile(req);
+      if (!f.staged_by) throw new HttpError(404, 'not_found', 'File not found');
+      db.prepare('DELETE FROM message_files WHERE id = ?').run(f.id);
+      try { unlinkSync(join(filesDir, f.stored)); } catch { /* already gone */ }
+      res.status(204).end();
+    } catch (e) {
+      next(e);
+    }
+  });
+  api.get('/chat/files/:id', (req, res, next) => {
+    try {
+      serveFile(req, res, next, findMessageFile(req));
+    } catch (e) {
       next(e);
     }
   });
@@ -604,13 +839,17 @@ export function createApp(db, { webDist, filesDir = mkdtempSync(join(tmpdir(), '
     const f = Number.isInteger(id) && db.prepare(`SELECT f.*, i.no FROM files f JOIN items i ON i.id = f.item_id
                                                   WHERE f.id = ? AND i.project_id = ?`).get(id, req.projectId);
     if (!f) throw new HttpError(404, 'not_found', 'File not found');
+    if (f.feedback_id && req.role === 'client') {
+      const owner = db.prepare('SELECT link_id FROM feedback WHERE id = ?').get(f.feedback_id)?.link_id;
+      if (owner !== req.linkId) throw new HttpError(404, 'not_found', 'File not found');
+    }
     return f;
   };
 
   api.delete('/items/:no/files/:id', only('admin'), (req, res, next) => {
     try {
       const f = findFile(req);
-      if (f.no !== Number(req.params.no)) throw new HttpError(404, 'not_found', 'File not found');
+      if (f.no !== Number(req.params.no) || f.feedback_id) throw new HttpError(404, 'not_found', 'File not found');
       db.prepare('DELETE FROM files WHERE id = ?').run(f.id);
       try { unlinkSync(join(filesDir, f.stored)); } catch { /* already gone */ }
       notify(req.projectId);
@@ -621,22 +860,25 @@ export function createApp(db, { webDist, filesDir = mkdtempSync(join(tmpdir(), '
   });
 
   // Viewable types open inline in the viewer; ?download=1, or any other type, downloads.
+  // Item files and message files are served the same way.
+  function serveFile(req, res, next, f) {
+    const view = VIEWABLE[f.type];
+    const inline = !!view && req.query.download !== '1';
+    res.set({
+      'Content-Type': inline ? view : view || 'application/octet-stream',
+      'Content-Disposition': contentDisposition(inline ? 'inline' : 'attachment', f.name),
+      'Cache-Control': 'private, no-store'
+    });
+    // Images and text cannot run anything, and the sandbox makes sure. A PDF is left
+    // out because the browser's PDF viewer refuses to run inside a sandbox.
+    if (inline && f.type !== 'application/pdf') res.set('Content-Security-Policy', "sandbox; default-src 'none'; img-src 'self'; style-src 'unsafe-inline'");
+    res.sendFile(join(filesDir, f.stored), { cacheControl: false, lastModified: false }, (err) => {
+      if (err && !res.headersSent) next(new HttpError(404, 'not_found', 'File not found'));
+    });
+  }
   api.get('/files/:id', (req, res, next) => {
     try {
-      const f = findFile(req);
-      const view = VIEWABLE[f.type];
-      const inline = !!view && req.query.download !== '1';
-      res.set({
-        'Content-Type': inline ? view : view || 'application/octet-stream',
-        'Content-Disposition': contentDisposition(inline ? 'inline' : 'attachment', f.name),
-        'Cache-Control': 'private, no-store'
-      });
-      // Images and text cannot run anything, and the sandbox makes sure. A PDF is left
-      // out because the browser's PDF viewer refuses to run inside a sandbox.
-      if (inline && f.type !== 'application/pdf') res.set('Content-Security-Policy', "sandbox; default-src 'none'; img-src 'self'; style-src 'unsafe-inline'");
-      res.sendFile(join(filesDir, f.stored), { cacheControl: false, lastModified: false }, (err) => {
-        if (err && !res.headersSent) next(new HttpError(404, 'not_found', 'File not found'));
-      });
+      serveFile(req, res, next, findFile(req));
     } catch (e) {
       next(e);
     }

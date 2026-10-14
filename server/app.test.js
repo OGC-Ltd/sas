@@ -133,7 +133,7 @@ test('review flow: decide, undo, request changes, resubmit as version 2', async 
   const c = await signIn(link.code, link.token);
   const a = await signIn(ADMIN);
   assert.equal((await c('/p/items/1/decision', 'POST', { decision: 'changes', version: 1, reason: '  ' })).status, 400);
-  assert.equal(item((await c('/p/items/1/comments', 'POST', { text: 'Question' })).body, 1).status, 'awaiting');
+  assert.equal(item((await c('/p/chat/messages', 'POST', { text: 'Question' })).body, 1).status, 'awaiting');
   assert.equal((await c('/p/items/1/decision', 'POST', { decision: 'approved', version: 0 })).body.error, 'stale_version');
   let r = await c('/p/items/1/decision', 'POST', { decision: 'approved', version: 1 });
   assert.equal(item(r.body, 1).status, 'approved');
@@ -148,38 +148,61 @@ test('review flow: decide, undo, request changes, resubmit as version 2', async 
   assert.equal(item(r.body, 2).status, 'awaiting');
 });
 
+test('a client can reject a version: it needs a reason, can be undone, and the team resubmits', async () => {
+  db.prepare("INSERT INTO items (project_id, no, site, title, stage, pct, status, version) VALUES (?, 9, 'Kabras', 'Fence', 'Submitted', 100, 'awaiting', 1)").run(pid);
+  const c = await signIn(link.code, link.token);
+  const a = await signIn(ADMIN);
+  assert.equal((await c('/p/items/9/decision', 'POST', { decision: 'rejected', version: 1 })).status, 400);
+  assert.equal((await c('/p/items/9/decision', 'POST', { decision: 'maybe', version: 1, reason: 'x' })).body.error, 'invalid');
+  let r = await c('/p/items/9/decision', 'POST', { decision: 'rejected', version: 1, reason: 'Wrong site boundary' });
+  assert.equal(item(r.body, 9).status, 'rejected');
+  const ev = item(r.body, 9).events.at(-1);
+  assert.deepEqual([ev.kind, ev.decision, ev.text], ['decision', 'rejected', 'Wrong site boundary']);
+  assert.equal(item((await c('/p/items/9/undo', 'POST')).body, 9).status, 'awaiting');
+  await c('/p/items/9/decision', 'POST', { decision: 'rejected', version: 1, reason: 'Wrong site boundary' });
+  assert.equal((await a('/p/items/9', 'PATCH', { info: 'x', stage: 'Submitted', pct: 90 })).body.error, 'decided');
+  r = await a('/p/items/9/resubmit', 'POST', { info: 'Boundary redrawn', stage: 'Submitted', pct: 100, changeNote: 'New boundary' });
+  assert.deepEqual([item(r.body, 9).status, item(r.body, 9).version], ['awaiting', 2]);
+});
+
 test('clients never see each other’s messages; the team sees both and can reply to one or all', async () => {
   const a = createClientLink(db, pid, { label: 'Client A' });
   const b = createClientLink(db, pid, { label: 'Client B' });
-  db.prepare("INSERT INTO items (project_id, no, site, title, status, version) VALUES (?, 50, 'Kabras', 'Thread test', 'awaiting', 1)").run(pid);
   const ca = await signIn(a.code, a.token);
   const cb = await signIn(b.code, b.token);
   const team = await signIn(ADMIN);
-  await ca('/p/items/50/comments', 'POST', { text: 'From A' });
-  await cb('/p/items/50/comments', 'POST', { text: 'From B' });
-  assert.equal((await team('/p/items/50/comments', 'POST', { text: 'Hi' })).status, 400);
-  await team('/p/items/50/comments', 'POST', { text: 'Only for A', to: a.id });
-  await team('/p/items/50/comments', 'POST', { text: 'For everyone', to: 'all' });
+  await ca('/p/chat/messages', 'POST', { text: 'From A' });
+  await cb('/p/chat/messages', 'POST', { text: 'From B' });
+  assert.equal((await team('/p/chat/messages', 'POST', { text: 'Hi' })).status, 400);
+  await team('/p/chat/messages', 'POST', { text: 'Only for A', to: a.id });
+  await team('/p/chat/messages', 'POST', { text: 'For everyone', to: 'all' });
 
-  const texts = async (who) => item((await who('/p')).body, 50).events.filter((e) => e.kind === 'comment').map((e) => e.text);
-  assert.deepEqual(await texts(ca), ['From A', 'Only for A', 'For everyone']);
-  assert.deepEqual(await texts(cb), ['From B', 'For everyone']);
-  const all = item((await team('/p')).body, 50).events;
-  assert.deepEqual(all.map((e) => e.threadLabel), ['Client A', 'Client B', 'Client A', null]);
+  const mine = (snap, from) => snap.chat.messages.filter((m) => m.at >= from).map((m) => m.text);
+  const since = (await team('/p')).body.chat.messages.find((m) => m.text === 'From A').at;
+  assert.deepEqual(mine((await ca('/p')).body, since), ['From A', 'Only for A', 'For everyone']);
+  assert.deepEqual(mine((await cb('/p')).body, since), ['From B', 'For everyone']);
+  const all = (await team('/p')).body.chat.messages.filter((m) => m.at >= since);
+  assert.deepEqual(all.map((m) => m.threadLabel), ['Client A', 'Client B', 'Client A', null]);
 });
 
-test('unread counts the other side’s messages until the item is opened', async () => {
+test('unread: messages until the conversation is read; decisions until the item is opened', async () => {
   const a = createClientLink(db, pid, { label: 'Unread A' });
   db.prepare("INSERT INTO items (project_id, no, site, title, status, version) VALUES (?, 51, 'Kabras', 'Unread test', 'awaiting', 1)").run(pid);
   const ca = await signIn(a.code, a.token);
   const team = await signIn(ADMIN);
-  await ca('/p/items/51/comments', 'POST', { text: 'One' });
-  await ca('/p/items/51/comments', 'POST', { text: 'Two' });
-  assert.equal(item((await team('/p')).body, 51).unread, 2);
-  assert.equal(item((await ca('/p')).body, 51).unread, 0);
+  await ca('/p/chat/messages', 'POST', { text: 'One' });
+  await ca('/p/chat/messages', 'POST', { text: 'Two' });
+  assert.equal((await team('/p')).body.chat.threadUnread[a.id], 2);
+  assert.equal((await team('/p/chat/read', 'POST', { thread: a.id })).body.chat.threadUnread[a.id], undefined);
+  // Earlier messages to every client count for a new client too; read them first.
+  await ca('/p/chat/read', 'POST');
+  await team('/p/chat/messages', 'POST', { text: 'Reply', to: a.id });
+  assert.equal((await ca('/p')).body.chat.unread, 1);
+  assert.equal((await ca('/p/chat/read', 'POST')).body.chat.unread, 0);
+  // A decision is unread for the team on the item until the item is opened.
+  await ca('/p/items/51/decision', 'POST', { decision: 'approved', version: 1 });
+  assert.equal(item((await team('/p')).body, 51).unread, 1);
   assert.equal(item((await team('/p/items/51/read', 'POST')).body, 51).unread, 0);
-  await team('/p/items/51/comments', 'POST', { text: 'Reply', to: a.id });
-  assert.equal(item((await ca('/p')).body, 51).unread, 1);
 });
 
 test('another client sees a decision only as an outcome and cannot undo it', async () => {
@@ -210,10 +233,10 @@ test('the live stream announces a change without carrying any data', async () =>
   // A client hears whether the team is online, and nothing about other clients.
   await until(/event: presence\ndata: (\{.*\})/);
   assert.deepEqual(Object.keys(JSON.parse(seen.match(/event: presence\ndata: (\{.*\})/)[1])), ['team', 'teamSeen']);
-  await team('/p/items/1/comments', 'POST', { text: 'Ping', to: 'all' });
+  await team('/p/chat/messages', 'POST', { text: 'Ping', to: 'all' });
   await until(/event: change\ndata: \{\}/);
-  await team('/p/items/1/typing', 'POST', { to: 'all' });
-  await until(/event: typing\ndata: \{"item":1,"stop":false\}/);
+  await team('/p/chat/typing', 'POST', { to: 'all' });
+  await until(/event: typing\ndata: \{"stop":false\}/);
   ctrl.abort();
 });
 
@@ -331,7 +354,131 @@ test('revoking a link while its page is open does not take the server down', asy
   await reader.read();
   assert.equal((await team(`/p/links/${a.id}/revoke`, 'POST')).status, 200);
   // The broadcasts that follow must skip the closed stream.
-  assert.equal((await team('/p/items/1/comments', 'POST', { text: 'After revoke', to: 'all' })).status, 200);
+  assert.equal((await team('/p/chat/messages', 'POST', { text: 'After revoke', to: 'all' })).status, 200);
   assert.equal((await team('/p')).status, 200);
   ctrl.abort();
+});
+
+test('client feedback: notes, links and files, private to that client and the team', async () => {
+  const other = createClientLink(db, pid, { label: 'Nzoia team' });
+  const cookieOf = async (code, token) => {
+    const r = await fetch(`${url}/api/auth/login`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ code, token }) });
+    return r.headers.get('set-cookie').split(';')[0];
+  };
+  const c = await signIn(link.code, link.token);
+  const o = await signIn(other.code, other.token);
+  const a = await signIn(ADMIN);
+
+  // Notes are required; links must be web links, and a bare domain gets https.
+  assert.equal((await c('/p/items/2/feedback', 'POST', { text: ' ', links: [] })).status, 400);
+  assert.equal((await c('/p/items/2/feedback', 'POST', { text: 'x', links: ['javascript:alert(1)'] })).status, 400);
+  assert.equal((await a('/p/items/2/feedback', 'POST', { text: 'x' })).status, 403);
+  let r = await c('/p/items/2/feedback', 'POST', { text: 'Use the north gate for deliveries.', links: ['example.com/plan', 'https://example.com/plan'] });
+  assert.equal(r.status, 200);
+  const fb = item(r.body, 2).feedback.at(-1);
+  assert.deepEqual([fb.text, fb.links, fb.mine], ['Use the north gate for deliveries.', ['https://example.com/plan'], true]);
+
+  // A file on the feedback: the client and the team open it, another client cannot.
+  const cookie = await cookieOf(link.code, link.token);
+  const up = await fetch(`${url}/api/p/items/2/feedback/${fb.id}/files`, {
+    method: 'POST', headers: { cookie, 'content-type': 'application/octet-stream', 'x-file-name': 'gate.png', 'x-file-type': 'image/png' }, body: Buffer.from('png')
+  });
+  assert.equal(up.status, 200);
+  const file = item(await up.json(), 2).feedback.at(-1).files[0];
+  assert.equal(file.name, 'gate.png');
+  assert.equal(item((await c('/p')).body, 2).files.some((f) => f.id === file.id), false, 'feedback files stay out of the review files');
+  const get = async (ck) => (await fetch(`${url}/api/p/files/${file.id}`, { headers: { cookie: ck } })).status;
+  assert.equal(await get(cookie), 200);
+  assert.equal(await get(await cookieOf(ADMIN)), 200);
+  assert.equal(await get(await cookieOf(other.code, other.token)), 404);
+
+  // The other client sees none of it; the team sees it labelled, as unread until opened.
+  assert.deepEqual(item((await o('/p')).body, 2).feedback, []);
+  const seen = item((await a('/p')).body, 2);
+  assert.equal(seen.feedback.at(-1).from, 'Kabras team');
+  assert.equal(seen.feedbackUnread, 1);
+  assert.equal(item((await a('/p/items/2/read', 'POST', { scope: 'feedback' })).body, 2).feedbackUnread, 0);
+  assert.equal((await a(`/p/items/2/files/${file.id}`, 'DELETE')).status, 404);
+
+  // Only its author removes it, and its files go with it.
+  assert.equal((await o(`/p/items/2/feedback/${fb.id}`, 'DELETE')).status, 404);
+  r = await c(`/p/items/2/feedback/${fb.id}`, 'DELETE');
+  assert.equal(item(r.body, 2).feedback.length, 0);
+  assert.equal(await get(cookie), 404);
+});
+
+test('the team reads each client’s chat on its own; feedback has its own unread', async () => {
+  const A = createClientLink(db, pid, { label: 'Chat A' });
+  const B = createClientLink(db, pid, { label: 'Chat B' });
+  db.prepare("INSERT INTO items (project_id, no, site, title, status, version) VALUES (?, 61, 'Kabras', 'Chat test', 'awaiting', 1)").run(pid);
+  const ca = await signIn(A.code, A.token);
+  const cb = await signIn(B.code, B.token);
+  const team = await signIn(ADMIN);
+  await ca('/p/chat/messages', 'POST', { text: 'From A' });
+  await cb('/p/chat/messages', 'POST', { text: 'From B' });
+  await cb('/p/items/61/feedback', 'POST', { text: 'Feedback from B' });
+  let snap = (await team('/p')).body;
+  assert.deepEqual([snap.chat.threadUnread[A.id], snap.chat.threadUnread[B.id], item(snap, 61).feedbackUnread], [1, 1, 1]);
+  assert.equal((await team('/p/chat/read', 'POST', {})).status, 400);
+  snap = (await team('/p/chat/read', 'POST', { thread: A.id })).body;
+  assert.deepEqual([snap.chat.threadUnread[A.id], snap.chat.threadUnread[B.id], item(snap, 61).feedbackUnread], [undefined, 1, 1]);
+  assert.equal(item((await team('/p/items/61/read', 'POST', { scope: 'feedback' })).body, 61).feedbackUnread, 0);
+});
+
+test('one message to several clients: each gets a private copy, files travel with it', async () => {
+  const A = createClientLink(db, pid, { label: 'Group A' });
+  const B = createClientLink(db, pid, { label: 'Group B' });
+  const C = createClientLink(db, pid, { label: 'Group C' });
+  const cookieOf = async (code, token) => {
+    const r = await fetch(`${url}/api/auth/login`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ code, token }) });
+    return r.headers.get('set-cookie').split(';')[0];
+  };
+  const stage = (cookie, name) => fetch(`${url}/api/p/chat/files`, {
+    method: 'POST', headers: { cookie, 'content-type': 'application/octet-stream', 'x-file-name': name, 'x-file-type': 'image/png' }, body: Buffer.from('png')
+  });
+  const open = async (id, code, token) => (await fetch(`${url}/api/p/chat/files/${id}`, { headers: { cookie: await cookieOf(code, token) } })).status;
+  const team = await signIn(ADMIN);
+  const teamCookie = await cookieOf(ADMIN);
+  const ca = await signIn(A.code, A.token);
+  const cb = await signIn(B.code, B.token);
+  const cc = await signIn(C.code, C.token);
+
+  // A staged file is the uploader's alone until it is sent.
+  let up = await stage(teamCookie, 'site.png');
+  assert.equal(up.status, 201);
+  const staged = (await up.json()).file;
+  assert.equal(await open(staged.id, A.code, A.token), 404);
+
+  // Files alone are a message; an unknown recipient or someone else's file is refused.
+  assert.equal((await team('/p/chat/messages', 'POST', { text: 'x', to: [A.id, 99999] })).status, 400);
+  assert.equal((await ca('/p/chat/messages', 'POST', { files: [staged.id] })).status, 400);
+  let r = await team('/p/chat/messages', 'POST', { text: 'Site walk on Friday', to: [A.id, B.id], files: [staged.id] });
+  assert.equal(r.status, 200);
+  const sent = r.body.chat.messages.filter((m) => m.text === 'Site walk on Friday');
+  assert.deepEqual(sent.map((m) => m.thread).sort(), [A.id, B.id].sort());
+  assert.equal(new Set(sent.map((m) => m.batch)).size, 1);
+  assert.deepEqual([sent[0].files[0].name, sent[0].files[0].chat], ['site.png', true]);
+
+  // A sees one copy with the file; C sees nothing and cannot open it.
+  const forA = (await ca('/p')).body.chat.messages.filter((m) => m.text === 'Site walk on Friday');
+  assert.deepEqual([forA.length, forA[0].files.length, forA[0].batch], [1, 1, undefined]);
+  assert.equal(await open(staged.id, A.code, A.token), 200);
+  assert.equal((await cc('/p')).body.chat.messages.filter((m) => m.text === 'Site walk on Friday').length, 0);
+  assert.equal(await open(staged.id, C.code, C.token), 404);
+
+  // A client attaches too, and can take a staged file back before sending.
+  const aCookie = await cookieOf(A.code, A.token);
+  up = await stage(aCookie, 'reply.png');
+  const mine = (await up.json()).file;
+  assert.equal((await ca(`/p/chat/files/${mine.id}`, 'DELETE')).status, 204);
+  assert.equal((await ca('/p/chat/messages', 'POST', { text: 'Thanks', files: [mine.id] })).status, 400);
+  up = await stage(aCookie, 'reply.png');
+  r = await ca('/p/chat/messages', 'POST', { files: [(await up.json()).file.id] });
+  assert.equal(r.status, 200);
+  assert.equal(r.body.chat.messages.at(-1).files[0].name, 'reply.png');
+
+  // Reading a group view clears each named conversation.
+  await cb('/p/chat/messages', 'POST', { text: 'From B' });
+  const chat = (await team('/p/chat/read', 'POST', { thread: [A.id, B.id] })).body.chat;
+  assert.deepEqual([chat.threadUnread[A.id], chat.threadUnread[B.id]], [undefined, undefined]);
 });

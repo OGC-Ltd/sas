@@ -1,13 +1,15 @@
 import { useEffect, useRef, useState } from 'react';
-import { useAction, useMarkRead, useLive, useTypingSignal, useUpload, MAX_FILE } from './api.js';
+import { useAction, useMarkRead, useUpload, MAX_FILE } from './api.js';
 import { ClientLinks } from './ClientLinks.jsx';
+import { ChatDock } from './Chat.jsx';
 import { plural, siteStats, siteLogo, latestChangeRequest, dateLong } from './model.js';
-import { Header, Footer, Overview, Bar, Chip, CHIP_ADMIN, Thread, History, Presence, initialsOf, FileList, FilePicker, FileViewer, PendingFiles, fileSize, SiteFilterPill, ItemRow, Icon, useSiteFilter, useCollapsed, GroupHead, FoldAll, useToast } from './ui.jsx';
+import { Header, Footer, Overview, Bar, Chip, CHIP_ADMIN, Thread, History, Presence, initialsOf, FileList, FilePicker, FileViewer, PendingFiles, FeedbackEntry, fileSize, SiteFilterPill, ItemRow, Icon, useSiteFilter, useCollapsed, GroupHead, FoldAll, useToast } from './ui.jsx';
 
 const TABS = [
   ['all', 'All items'],
   ['awaiting', 'Awaiting client'],
   ['changes', 'Changes requested'],
+  ['rejected', 'Rejected'],
   ['draft', 'Not submitted']
 ];
 
@@ -18,7 +20,7 @@ export default function Admin({ data }) {
   const collapsed = useCollapsed(data.sites);
   // Picking a site in the filter opens its group, so the selection never lands on a folded list.
   useEffect(() => { if (!filter.all) collapsed.expand(filter.sel); }, [filter.label]); // eslint-disable-line react-hooks/exhaustive-deps
-  const [sel, setSel] = useState(() => (data.items.find((i) => i.status === 'changes') || data.items[0])?.no);
+  const [sel, setSel] = useState(() => (data.items.find((i) => i.status === 'changes' || i.status === 'rejected') || data.items[0])?.no);
   const [panel, setPanel] = useState(false);
   const [share, setShare] = useState(false);
   const [adding, setAdding] = useState(false);
@@ -28,6 +30,7 @@ export default function Admin({ data }) {
   const count = (st) => items.filter((i) => i.status === st).length;
   const approved = count('approved');
   const changes = count('changes');
+  const rejected = count('rejected');
   const visible = (i) => (tab === 'all' || i.status === tab) && filter.match(i.site);
   const groups = siteStats(items, data.sites)
     .map((g) => ({ ...g, shown: g.items.filter(visible) }))
@@ -62,7 +65,7 @@ export default function Admin({ data }) {
           items={items}
           sites={data.sites}
           labels={{}}
-          awaitNote={`${approved} approved · ${plural(changes, 'change')} requested`}
+          awaitNote={`${approved} approved · ${plural(changes, 'change')} requested${rejected ? ` · ${rejected} rejected` : ''}`}
           filter={filter}
         />
 
@@ -112,6 +115,7 @@ export default function Admin({ data }) {
       </main>
       <Footer />
       {adding && <NewItem sites={data.sites} stages={data.stages} act={act} toast={toast} onDone={(no) => { setAdding(false); if (no) pick(no); }} />}
+      <ChatDock data={data} perspective="admin" toast={toast} />
       {toastNode}
     </div>
   );
@@ -121,7 +125,8 @@ const HINTS = {
   draft: () => 'The client can see this item but can only decide after you submit it.',
   awaiting: () => 'The client is reviewing this version. Saved edits appear on their dashboard right away.',
   approved: (v) => `Saving a change creates version ${v + 1} and sends it back to the client. The earlier approval stays in history.`,
-  changes: () => 'Address the client’s request, then resubmit. Their earlier decision stays in history.'
+  changes: () => 'Address the client’s request, then resubmit. Their earlier decision stays in history.',
+  rejected: (v) => `The client rejected version ${v}. Rework it and resubmit as version ${v + 1}; the rejection stays in history.`
 };
 
 function Editor({ item, links, act, toast, stages, open, onClose }) {
@@ -129,31 +134,15 @@ function Editor({ item, links, act, toast, stages, open, onClose }) {
   const [stage, setStage] = useState(item.stage);
   const [pct, setPct] = useState(item.pct);
   const [note, setNote] = useState('');
-  const [reply, setReply] = useState('');
   const path = `/items/${item.no}`;
   const body = { info, stage, pct: Number(pct) };
   // A toast, not inline text: submitting re-keys this form, so inline text would vanish with it.
   const run = (req, msg) => act.mutate(req, { onSuccess: () => toast(msg) });
-  const decided = item.status === 'approved' || item.status === 'changes';
+  const decided = item.status === 'approved' || item.status === 'changes' || item.status === 'rejected';
   const request = latestChangeRequest(item);
-  // Conversation partner: one client's thread, or all clients. Starts on whoever wrote last.
-  const lastClient = [...item.events].reverse().find((e) => e.author === 'client' && e.thread);
-  const [to, setTo] = useState(lastClient ? lastClient.thread : 'all');
-  const names = new Map(links.map((l) => [l.id, l.label]));
-  for (const e of item.events) if (e.thread) names.set(e.thread, e.threadLabel);
-  const partners = [...names].filter(([id]) => links.find((l) => l.id === id)?.status === 'active' || item.events.some((e) => e.thread === id));
-  const toName = to === 'all' ? null : names.get(to);
-  const comments = item.events.filter((e) => !e.undone && (e.kind === 'comment' || e.kind === 'decision') && (to === 'all' || e.thread === to || e.thread === null)).length;
+  // The chat opens on the client the team last heard from, or on all clients.
+  // Opening an item reads what came in on it: client decisions and feedback.
   useMarkRead(item);
-  const live = useLive();
-  const typingSignal = useTypingSignal(item.no, to);
-  // Clients typing on this item, limited to the thread on screen.
-  const typing = Object.keys(live.typing)
-    .map((k) => k.split(':').map(Number))
-    .filter(([no, from]) => no === item.no && from && (to === 'all' || from === to))
-    .map(([, from]) => ({ key: from, who: names.get(from) || 'Client', initials: initialsOf(names.get(from)), av: 'av-client' }));
-  const onlineCount = partners.filter(([id]) => live.presence.clients[id] === 'online').length;
-  const partner = to === 'all' ? null : links.find((l) => l.id === to);
   const edit = (set) => (e) => set(e.target.value);
   const files = useItemFiles(item, toast);
 
@@ -176,7 +165,7 @@ function Editor({ item, links, act, toast, stages, open, onClose }) {
         {request && (
           <div className="detail-sec">
             <div className="note note-chg" style={{ marginTop: 0 }}>
-              <div className="note-title">{request.threadLabel ? `${request.threadLabel}’s reason` : 'Client’s reason'}</div>
+              <div className="note-title">{request.threadLabel || 'Client'}{request.decision === 'rejected' ? ' rejected this version' : '’s reason'}</div>
               <p className="msg-text" style={{ color: 'inherit' }}>{request.text}</p>
             </div>
           </div>
@@ -217,32 +206,15 @@ function Editor({ item, links, act, toast, stages, open, onClose }) {
           {files.viewing && <FileViewer file={files.viewing} files={item.files.filter((f) => f.viewable)} onClose={() => files.setViewing(null)} />}
         </section>
 
-        <div className="detail-sec">
+        {/* What clients sent as feedback: notes, links and files, newest first, apart from messages. */}
+        <section className="detail-sec fb" aria-labelledby="fb-admin-title">
           <div className="review-sec-head">
-            <h3>Conversation</h3><span className="num small muted">{plural(comments, 'comment')}</span>
+            <h3 id="fb-admin-title">Client feedback</h3><span className="num small muted">{plural(item.feedback.length, 'entry', 'entries')}</span>
           </div>
-          <div className="conv-with">
-            <label className="small muted" htmlFor="conv-to">With</label>
-            <select id="conv-to" className="field conv-to" value={to} onChange={(e) => setTo(e.target.value === 'all' ? 'all' : Number(e.target.value))}>
-              <option value="all">All clients</option>
-              {partners.map(([id, label]) => <option key={id} value={id}>{label}</option>)}
-            </select>
-            {to === 'all'
-              ? <span className={`presence${onlineCount ? ' is-on' : ''}`}><span className="presence-dot" aria-hidden="true" /><span className="presence-state">{onlineCount} of {partners.length} online</span></span>
-              : <Presence state={live.presence.clients[to]} lastSeen={partner?.lastUsedAt} />}
-          </div>
-          <Thread key={to} item={item} perspective="admin" thread={to} typing={typing} />
-          <label className="label" htmlFor="reply" style={{ marginTop: 16 }}>{toName ? `Reply to ${toName}` : 'Message all clients'}</label>
-          <textarea id="reply" className="field review-compose" rows={2} value={reply} onChange={(e) => { setReply(e.target.value); typingSignal.ping(e.target.value); }} placeholder="Answer a question or explain a change" />
-          <div className="review-compose-foot">
-            <span className="small muted">{toName ? `Only ${toName} sees this.` : 'Every client with a link sees this.'}</span>
-            <button
-              className="btn btn-s"
-              disabled={act.isPending || !reply.trim()}
-              onClick={() => { typingSignal.stop(); act.mutate({ path: path + '/comments', body: { text: reply, to } }, { onSuccess: () => setReply('') }); }}
-            >{toName ? 'Send reply' : 'Send to all'}</button>
-          </div>
-        </div>
+          {item.feedback.length
+            ? <ul className="fb-list">{[...item.feedback].reverse().map((fb) => <FeedbackEntry key={fb.id} fb={fb} perspective="admin" />)}</ul>
+            : <p className="fb-intro">No feedback yet. Clients can send notes, recommendations, links and files from their view of this item.</p>}
+        </section>
 
         <History item={item} className="detail-sec" />
       </div>

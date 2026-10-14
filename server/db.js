@@ -1,5 +1,5 @@
 import { DatabaseSync } from 'node:sqlite';
-import { randomInt } from 'node:crypto';
+import { randomBytes, randomInt } from 'node:crypto';
 import { mkdirSync } from 'node:fs';
 import { dirname } from 'node:path';
 
@@ -26,7 +26,7 @@ CREATE TABLE IF NOT EXISTS links (
 CREATE INDEX IF NOT EXISTS links_project_role ON links(project_id, role, active);
 
 -- version 0 = never submitted. status follows the review lifecycle:
--- draft -> awaiting -> approved | changes -> (resubmit) awaiting at version+1.
+-- draft -> awaiting -> approved | changes | rejected -> (resubmit) awaiting at version+1.
 CREATE TABLE IF NOT EXISTS items (
   id INTEGER PRIMARY KEY,
   project_id INTEGER NOT NULL REFERENCES projects(id),
@@ -36,7 +36,7 @@ CREATE TABLE IF NOT EXISTS items (
   info TEXT NOT NULL DEFAULT '',
   stage TEXT NOT NULL DEFAULT 'In progress',
   pct INTEGER NOT NULL DEFAULT 0 CHECK (pct BETWEEN 0 AND 100),
-  status TEXT NOT NULL DEFAULT 'draft' CHECK (status IN ('draft','awaiting','approved','changes')),
+  status TEXT NOT NULL DEFAULT 'draft' CHECK (status IN ('draft','awaiting','approved','changes','rejected')),
   version INTEGER NOT NULL DEFAULT 0,
   submitted_at TEXT,
   change_note TEXT NOT NULL DEFAULT '',
@@ -52,7 +52,7 @@ CREATE TABLE IF NOT EXISTS events (
   version INTEGER NOT NULL,
   kind TEXT NOT NULL CHECK (kind IN ('comment','decision','submitted')),
   author TEXT NOT NULL CHECK (author IN ('client','team')),
-  decision TEXT CHECK (decision IN ('approved','changes')),
+  decision TEXT CHECK (decision IN ('approved','changes','rejected')),
   text TEXT NOT NULL DEFAULT '',
   undone INTEGER NOT NULL DEFAULT 0,
   created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))
@@ -72,6 +72,20 @@ CREATE TABLE IF NOT EXISTS sessions (
   ended_at TEXT
 );
 CREATE INDEX IF NOT EXISTS sessions_link ON sessions(link_id, ended_at);
+
+-- Notes and recommendations a client leaves on an item, kept apart from the
+-- conversation. Private to that client and the team. links is a JSON array of
+-- http(s) URLs; files point here through files.feedback_id.
+CREATE TABLE IF NOT EXISTS feedback (
+  id INTEGER PRIMARY KEY,
+  item_id INTEGER NOT NULL REFERENCES items(id),
+  link_id INTEGER NOT NULL REFERENCES links(id),
+  version INTEGER NOT NULL,
+  text TEXT NOT NULL,
+  links TEXT NOT NULL DEFAULT '[]',
+  created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))
+);
+CREATE INDEX IF NOT EXISTS feedback_item ON feedback(item_id, id);
 
 -- Files the team attaches to an item for review. The bytes live on disk under
 -- stored, a random name, so nothing a user typed ever becomes a path.
@@ -93,6 +107,46 @@ CREATE TABLE IF NOT EXISTS reads (
   item_id INTEGER NOT NULL REFERENCES items(id),
   last_event_id INTEGER NOT NULL DEFAULT 0,
   PRIMARY KEY (viewer, item_id)
+);
+
+-- Messaging, apart from items: the team and each client talk in one private
+-- conversation (link_id = that client), and the team can write to every client at
+-- once (link_id NULL). One send to several clients is one row per client sharing a
+-- batch; files hang on the batch.
+CREATE TABLE IF NOT EXISTS messages (
+  id INTEGER PRIMARY KEY,
+  project_id INTEGER NOT NULL REFERENCES projects(id),
+  link_id INTEGER REFERENCES links(id),
+  author TEXT NOT NULL CHECK (author IN ('client','team')),
+  text TEXT NOT NULL DEFAULT '',
+  batch TEXT NOT NULL,
+  created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))
+);
+CREATE INDEX IF NOT EXISTS messages_project ON messages(project_id, id);
+CREATE INDEX IF NOT EXISTS messages_batch ON messages(batch);
+
+-- Files on messages. staged_by is set while a file is uploaded but its message is not
+-- sent yet ('admin' or 'link:<id>'); only its uploader can see it then.
+CREATE TABLE IF NOT EXISTS message_files (
+  id INTEGER PRIMARY KEY,
+  project_id INTEGER NOT NULL REFERENCES projects(id),
+  batch TEXT,
+  staged_by TEXT,
+  name TEXT NOT NULL,
+  type TEXT NOT NULL,
+  size INTEGER NOT NULL,
+  stored TEXT NOT NULL UNIQUE,
+  created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))
+);
+CREATE INDEX IF NOT EXISTS message_files_batch ON message_files(batch);
+
+-- How far each side has read the messages: 'link:<id>' for a client, 'admin@<link id>'
+-- for the team in that client's conversation.
+CREATE TABLE IF NOT EXISTS message_reads (
+  project_id INTEGER NOT NULL REFERENCES projects(id),
+  viewer TEXT NOT NULL,
+  last_message_id INTEGER NOT NULL DEFAULT 0,
+  PRIMARY KEY (project_id, viewer)
 );
 `;
 
@@ -130,9 +184,83 @@ function migrate(db) {
   db.exec(`UPDATE events SET link_id = (SELECT id FROM links WHERE role = 'client' ORDER BY active DESC, id DESC LIMIT 1)
            WHERE author = 'client' AND link_id IS NULL`);
 
+  allowRejected(db);
+
+  // files.feedback_id: set on a file a client attached to their feedback; NULL for the
+  // team's review files. reads.last_feedback_id: how far the team has seen feedback.
+  const fileCols = new Set(db.prepare('PRAGMA table_info(files)').all().map((c) => c.name));
+  if (!fileCols.has('feedback_id')) db.exec('ALTER TABLE files ADD COLUMN feedback_id INTEGER REFERENCES feedback(id)');
+  db.exec('CREATE INDEX IF NOT EXISTS files_feedback ON files(feedback_id)');
+  const readCols = new Set(db.prepare('PRAGMA table_info(reads)').all().map((c) => c.name));
+  if (!readCols.has('last_feedback_id')) db.exec('ALTER TABLE reads ADD COLUMN last_feedback_id INTEGER NOT NULL DEFAULT 0');
+
+  moveCommentsToMessages(db);
+
   const old = db.prepare("SELECT id FROM links WHERE role = 'client' AND code IS NULL").all();
   const fill = db.prepare("UPDATE links SET code = ?, expires_at = ?, label = CASE WHEN label = '' THEN 'Client' ELSE label END WHERE id = ?");
   for (const l of old) fill.run(newCode(), new Date(Date.now() + DEFAULT_DAYS * DAY).toISOString(), l.id);
+}
+
+// Messages used to be comments on items. They move, once, into the messages table with
+// their thread, author, text and time; files that rode on them move too. Everything
+// moved counts as read, so nobody opens the new chat to a pile of old unread.
+function moveCommentsToMessages(db) {
+  const rows = db.prepare(`SELECT e.*, i.project_id FROM events e JOIN items i ON i.id = e.item_id
+                           WHERE e.kind = 'comment' ORDER BY e.id`).all();
+  if (!rows.length) return;
+  const fileCols = new Set(db.prepare('PRAGMA table_info(files)').all().map((c) => c.name));
+  const add = db.prepare('INSERT INTO messages (project_id, link_id, author, text, batch, created_at) VALUES (?, ?, ?, ?, ?, ?)');
+  tx(db, () => {
+    for (const e of rows) {
+      const batch = e.batch || randomBytes(8).toString('hex');
+      add.run(e.project_id, e.link_id, e.author, e.text, batch, e.created_at);
+      if (e.batch && fileCols.has('batch')) {
+        for (const fl of db.prepare('SELECT * FROM files WHERE batch = ?').all(e.batch)) {
+          db.prepare('INSERT INTO message_files (project_id, batch, name, type, size, stored, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)')
+            .run(e.project_id, batch, fl.name, fl.type, fl.size, fl.stored, fl.created_at);
+          db.prepare('DELETE FROM files WHERE id = ?').run(fl.id);
+        }
+      }
+    }
+    db.prepare("DELETE FROM events WHERE kind = 'comment'").run();
+    const mark = db.prepare(`INSERT INTO message_reads (project_id, viewer, last_message_id) VALUES (?, ?, ?)
+                              ON CONFLICT (project_id, viewer) DO UPDATE SET last_message_id = MAX(last_message_id, excluded.last_message_id)`);
+    for (const p of db.prepare('SELECT project_id, MAX(id) AS last FROM messages GROUP BY project_id').all()) {
+      for (const l of db.prepare("SELECT id FROM links WHERE project_id = ? AND role = 'client'").all(p.project_id)) {
+        mark.run(p.project_id, `link:${l.id}`, p.last);
+        mark.run(p.project_id, `admin@${l.id}`, p.last);
+      }
+    }
+  });
+}
+
+// "rejected" joined the review outcomes after the first databases were made. SQLite cannot
+// change a CHECK in place, so items and events are rebuilt with the wider rule: same
+// columns, same rows, same ids, indexes recreated. Foreign keys are paused for the swap
+// and verified before the commit.
+function allowRejected(db) {
+  const sqlOf = (t) => db.prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = ?").get(t).sql;
+  const todo = ['items', 'events'].filter((t) => !sqlOf(t).includes("'rejected'"));
+  if (!todo.length) return;
+  db.exec('PRAGMA foreign_keys = OFF');
+  try {
+    tx(db, () => {
+      for (const t of todo) {
+        const indexes = db.prepare("SELECT sql FROM sqlite_master WHERE type = 'index' AND tbl_name = ? AND sql IS NOT NULL").all(t).map((r) => r.sql);
+        const sql = sqlOf(t)
+          .replace("'approved','changes')", "'approved','changes','rejected')")
+          .replace(/^CREATE TABLE\s+(?:IF NOT EXISTS\s+)?("?)\w+\1/, `CREATE TABLE ${t}__new`);
+        db.exec(sql);
+        db.exec(`INSERT INTO ${t}__new SELECT * FROM ${t}`);
+        db.exec(`DROP TABLE ${t}`);
+        db.exec(`ALTER TABLE ${t}__new RENAME TO ${t}`);
+        for (const i of indexes) db.exec(i);
+      }
+      if (db.prepare('PRAGMA foreign_key_check').all().length) throw new Error('foreign key check failed after widening review outcomes');
+    });
+  } finally {
+    db.exec('PRAGMA foreign_keys = ON');
+  }
 }
 
 export function openDb(file) {

@@ -94,14 +94,15 @@ export function useAction({ onError } = {}) {
 
 // ---- files ----
 export const MAX_FILE = 25 * 1024 * 1024;
-export const fileUrl = (f, download = false) => `/api/p/files/${f.id}${download ? '?download=1' : ''}`;
+// Message files live apart from item files and are served from their own route.
+export const fileUrl = (f, download = false) => `/api/p/${f.chat ? 'chat/' : ''}files/${f.id}${download ? '?download=1' : ''}`;
 
 // One file as raw bytes. XHR rather than fetch, for upload progress. The name and the
 // real type travel in headers; the body is always octet-stream so nothing parses it.
-function sendFile(no, file, onProgress) {
+function sendFile(path, file, onProgress) {
   return new Promise((resolve, reject) => {
     const x = new XMLHttpRequest();
-    x.open('POST', `/api/p/items/${no}/files`);
+    x.open('POST', path);
     x.setRequestHeader('content-type', 'application/octet-stream');
     x.setRequestHeader('x-file-name', encodeURIComponent(file.name));
     x.setRequestHeader('x-file-type', file.type || 'application/octet-stream');
@@ -121,7 +122,9 @@ function sendFile(no, file, onProgress) {
 // fires as bytes go out. Resolves with the files that failed and why.
 export function useUpload() {
   const qc = useQueryClient();
-  return async (no, files, progress) => {
+  // With a feedback id the files go onto that feedback entry (clients); without, onto the item (team).
+  return async (no, files, progress, feedbackId) => {
+    const path = feedbackId ? `/api/p/items/${no}/feedback/${feedbackId}/files` : `/api/p/items/${no}/files`;
     const failed = [];
     for (let i = 0; i < files.length; i++) {
       const file = files[i];
@@ -129,7 +132,7 @@ export function useUpload() {
       if (!file.size) { failed.push({ name: file.name, message: 'empty' }); continue; }
       progress?.({ index: i, total: files.length, name: file.name, fraction: 0 });
       try {
-        const snap = await sendFile(no, file, (fraction) => progress?.({ index: i, total: files.length, name: file.name, fraction }));
+        const snap = await sendFile(path, file, (fraction) => progress?.({ index: i, total: files.length, name: file.name, fraction }));
         qc.setQueryData(reviewKey, snap);
       } catch (err) {
         if (isSignedOut(err)) { signOutLocally(qc, err); throw err; }
@@ -140,10 +143,21 @@ export function useUpload() {
   };
 }
 
+// A message file goes up before the message, staged: only its uploader sees it until
+// the message is sent with its id. unstage takes one back.
+export const stageChatFile = (file, onProgress) => {
+  if (file.size > MAX_FILE) return Promise.reject(new ApiError(413, 'too_large', `${file.name} is larger than 25 MB`));
+  if (!file.size) return Promise.reject(new ApiError(400, 'invalid', `${file.name} is empty`));
+  return sendFile('/api/p/chat/files', file, onProgress).then((r) => r.file);
+};
+export const unstageChatFile = (id) => fetch(`/api/p/chat/files/${id}`, {
+  method: 'DELETE', credentials: 'same-origin', headers: { 'content-type': 'application/json' }, body: '{}'
+}).catch(() => {});
+
 // Listens for "something changed" from the server and refetches this viewer's own
 // snapshot. The stream carries no data, so privacy rules stay on the server.
 // Presence and typing arrive on the same stream and live only in memory.
-// typing keys: `${item}` on a client page, `${item}:${linkId}` on the team's page.
+// typing keys: 'team' on a client page, the client's link id on the team's page.
 const TYPING_MS = 5000;
 const IDLE_MS = 3 * 60 * 1000;
 // presence: team 'online' | 'away' | 'offline', teamSeen (ISO, when offline), and on the
@@ -188,7 +202,7 @@ export function useLiveUpdates() {
     es.addEventListener('presence', (e) => setLive({ ...live, presence: { teamSeen: null, clients: {}, ...JSON.parse(e.data) } }));
     es.addEventListener('typing', (e) => {
       const t = JSON.parse(e.data);
-      const key = t.from ? `${t.item}:${t.from}` : `${t.item}`;
+      const key = t.from ? String(t.from) : 'team';
       const typing = { ...live.typing };
       if (t.stop) delete typing[key];
       else typing[key] = Date.now() + TYPING_MS;
@@ -217,16 +231,17 @@ export function useLiveUpdates() {
 }
 
 // Tells the other side this viewer is typing: at most one signal every 2.5 s while
-// keys go down, and a stop when the message is sent, the box empties or the item closes.
-export function useTypingSignal(no, to) {
+// keys go down, and a stop when the message is sent, the box empties or the
+// recipients change. to: the team's recipients ('all' or link ids); none for a client.
+export function useTypingSignal(to) {
   const last = useRef(0);
   const target = useRef(to);
-  const signal = (stop) => call(`/p/items/${no}/typing`, { method: 'POST', body: { to: target.current, stop } }).catch(() => {});
+  const signal = (stop) => call('/p/chat/typing', { method: 'POST', body: { to: target.current, stop } }).catch(() => {});
   const stop = () => { if (last.current) { last.current = 0; signal(true); } };
   useEffect(() => {
     if (target.current !== to) { stop(); target.current = to; }
   }, [to]); // eslint-disable-line react-hooks/exhaustive-deps
-  useEffect(() => stop, [no]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => stop, []); // eslint-disable-line react-hooks/exhaustive-deps
   return {
     ping: (value) => {
       if (!value.trim()) return stop();
@@ -238,14 +253,30 @@ export function useTypingSignal(no, to) {
   };
 }
 
-// Marks an item's conversation read while it is open, including messages that
-// arrive during that time.
-export function useMarkRead(item) {
+// Marks a conversation read while it is on screen, including what arrives meanwhile.
+// A client reads theirs; the team names the client, or several for a group view.
+export function useChatRead(chat, { thread, when = true } = {}) {
   const qc = useQueryClient();
+  const threads = thread == null ? null : [].concat(thread);
+  const pending = threads ? threads.reduce((n, t) => n + (chat.threadUnread?.[t] || 0), 0) : chat.unread;
+  const key = threads ? threads.join(',') : '';
   useEffect(() => {
-    if (!item.unread) return;
-    call(`/p/items/${item.no}/read`, { method: 'POST' })
+    if (!when || !pending) return;
+    call('/p/chat/read', { method: 'POST', body: threads ? { thread: threads } : {} })
       .then((snap) => qc.setQueryData(reviewKey, snap))
       .catch(() => {});
-  }, [item.no, item.unread, qc]);
+  }, [pending, when, key, qc]); // eslint-disable-line react-hooks/exhaustive-deps
+}
+
+// Marks an item read while it is open: its decisions and feedback, or with
+// scope 'feedback' the feedback alone.
+export function useMarkRead(item, { scope, when = true } = {}) {
+  const qc = useQueryClient();
+  const pending = scope === 'feedback' ? item.feedbackUnread : (item.unread || 0) + (item.feedbackUnread || 0);
+  useEffect(() => {
+    if (!when || !pending) return;
+    call(`/p/items/${item.no}/read`, { method: 'POST', body: { scope } })
+      .then((snap) => qc.setQueryData(reviewKey, snap))
+      .catch(() => {});
+  }, [item.no, pending, when, scope, qc]);
 }

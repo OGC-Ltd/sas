@@ -12,6 +12,12 @@ export const Icon = {
   close: (s = 20) => (
     <svg width={s} height={s} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true"><path d="M6 6l12 12" /><path d="M18 6L6 18" /></svg>
   ),
+  chat: (s = 22) => (
+    <svg width={s} height={s} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M20 12.5a7.5 7.5 0 0 1-11.1 6.6L4 20.5l1.4-4.6A7.5 7.5 0 1 1 20 12.5z" /></svg>
+  ),
+  send: (s = 18) => (
+    <svg width={s} height={s} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M5 12h13" /><path d="M12 5l7 7-7 7" /></svg>
+  ),
   search: (s = 16) => (
     <svg width={s} height={s} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true"><circle cx="11" cy="11" r="6.5" /><path d="M20 20l-4.2-4.2" /></svg>
   ),
@@ -129,9 +135,17 @@ export const CHIP_CLIENT = {
   awaiting: ['Awaiting you', 'chip chip-awaiting'],
   approved: ['Approved', 'chip chip-approved'],
   changes: ['Changes requested', 'chip chip-changes'],
+  rejected: ['Rejected', 'chip chip-rejected'],
   draft: ['Not submitted', 'chip-none']
 };
 export const CHIP_ADMIN = { ...CHIP_CLIENT, awaiting: ['Awaiting client', 'chip chip-awaiting'] };
+
+// How a client decision reads in the conversation and the history.
+export const DECIDED_AS = {
+  approved: (v) => `Approved version ${v}`,
+  changes: (v) => `Requested changes on version ${v}`,
+  rejected: (v) => `Rejected version ${v}`
+};
 
 export function Chip({ status, map }) {
   const [label, cls] = map[status];
@@ -174,7 +188,8 @@ export function FoldAll({ sites, collapsed }) {
 // New messages since this viewer last opened the item.
 export function Unread({ n }) {
   if (!n) return null;
-  return <span className="unread num" aria-label={`${n} new ${n === 1 ? 'message' : 'messages'}`}>{n}</span>;
+  // A fixed disc, as in new-ui's counters: the type steps down with data-digits instead of the badge growing.
+  return <span className="unread" data-digits={Math.min(String(n).length, 3)} aria-label={`${n} new ${n === 1 ? 'message' : 'messages'}`}>{n > 99 ? '99+' : n}</span>;
 }
 
 export function ItemRow({ it, showSite, current, onPick, chips }) {
@@ -182,7 +197,7 @@ export function ItemRow({ it, showSite, current, onPick, chips }) {
     <button className="row" onClick={() => onPick(it.no)} aria-current={current}>
       <span className="mono num">{pad2(it.no)}</span>
       <span style={{ minWidth: 0, display: 'flex', flexDirection: 'column', gap: 2 }}>
-        <span className="row-title">{it.title}<Unread n={it.unread} /></span>
+        <span className="row-title">{it.title}<Unread n={(it.unread || 0) + (it.feedbackUnread || 0)} /></span>
         <span className="row-meta">{showSite ? `${it.site} · ${it.info}` : it.info}</span>
       </span>
       <span className="c-work">
@@ -351,7 +366,7 @@ export function Thread({ item, perspective, thread = 'all', typing = [], recent 
             : perspective === 'admin' ? (m.thread ? `to ${m.threadLabel}` : 'to all clients')
             : m.broadcast ? 'to all clients' : null;
           const tag = m.kind === 'decision'
-            ? (m.decision === 'approved' ? `Approved version ${m.version}` : `Requested changes on version ${m.version}`)
+            ? DECIDED_AS[m.decision](m.version)
             : null;
           const body = m.text || (m.decision === 'approved' ? 'Approved as submitted.' : '');
           return (
@@ -363,7 +378,7 @@ export function Thread({ item, perspective, thread = 'all', typing = [], recent 
                   {to && <span className="msg-to">{to}</span>}
                   <span className="small muted">{when(m.at, now)}</span>
                 </div>
-                {tag && <div className="msg-tag" style={{ color: m.decision === 'approved' ? 'var(--accent)' : 'var(--chg-fg)' }}>{tag}</div>}
+                {tag && <div className={`msg-tag${m.decision === 'rejected' ? ' is-rejected' : ''}`} style={{ color: m.decision === 'approved' ? 'var(--accent)' : 'var(--chg-fg)' }}>{tag}</div>}
                 {body && <p className="msg-text">{body}</p>}
               </div>
             </li>
@@ -408,7 +423,7 @@ export function History({ item, className = '' }) {
       at: e.at,
       text: e.kind === 'submitted'
         ? `Version ${e.version} submitted`
-        : `${e.decision === 'approved' ? `Approved version ${e.version}` : `Changes requested on version ${e.version}`}${e.threadLabel ? ` · ${e.threadLabel}` : e.other ? ' · another reviewer' : ''}`
+        : `${e.decision === 'changes' ? `Changes requested on version ${e.version}` : DECIDED_AS[e.decision](e.version)}${e.threadLabel ? ` · ${e.threadLabel}` : e.other ? ' · another reviewer' : ''}`
     }))
     .reverse();
   if (rows.length < 2) return null;
@@ -830,5 +845,59 @@ export function FileViewer({ file: start, files, onClose }) {
         </nav>
       )}
     </dialog>
+  );
+}
+
+// ---- client feedback ----
+// How a link reads in a list: the site, then as much of the path as fits.
+export function linkLabel(href) {
+  try {
+    const u = new URL(href);
+    const rest = `${u.pathname === '/' ? '' : u.pathname}${u.search}`;
+    return { host: u.hostname.replace(/^www\./, ''), rest };
+  } catch {
+    return { host: href, rest: '' };
+  }
+}
+
+// One client's feedback entry: their notes, links and files. The team sees who sent it;
+// the client sees their own with a way to remove it.
+export function FeedbackEntry({ fb, perspective, onRemove, busy }) {
+  const [viewing, setViewing] = useState(null);
+  const [asking, setAsking] = useState(false);
+  return (
+    <li className="fb-entry">
+      <div className="fb-meta">
+        {perspective === 'admin' && <span className="fb-from">{fb.from || 'Client'}</span>}
+        <span>{fb.version > 0 ? `On version ${fb.version}` : 'Before submission'} · {dateShort(fb.at)}</span>
+        {onRemove && !asking && <button type="button" className="btn-link fb-remove" onClick={() => setAsking(true)} disabled={busy}>Remove</button>}
+      </div>
+      <p className="fb-text">{fb.text}</p>
+      {fb.links.length > 0 && (
+        <ul className="fb-links" aria-label="Links">
+          {fb.links.map((href) => {
+            const l = linkLabel(href);
+            return (
+              <li key={href}>
+                <a href={href} target="_blank" rel="noopener noreferrer nofollow" className="fb-link" title={href}>
+                  {Icon.link(14)}<span className="fb-link-host">{l.host}</span>{l.rest && <span className="fb-link-rest">{l.rest}</span>}{Icon.external(13)}
+                </a>
+              </li>
+            );
+          })}
+        </ul>
+      )}
+      {fb.files.length > 0 && <FileList files={fb.files} onOpen={setViewing} />}
+      {viewing && <FileViewer file={viewing} files={fb.files.filter((f) => f.viewable)} onClose={() => setViewing(null)} />}
+      {asking && (
+        <div className="share-confirm fb-confirm" role="alert">
+          <p>Remove this feedback and its files? The project team will no longer see it.</p>
+          <div className="share-confirm-actions">
+            <button type="button" className="btn btn-s" onClick={() => setAsking(false)} disabled={busy}>Keep it</button>
+            <button type="button" className="btn btn-danger" onClick={onRemove} disabled={busy} aria-busy={busy}>Remove feedback</button>
+          </div>
+        </div>
+      )}
+    </li>
   );
 }

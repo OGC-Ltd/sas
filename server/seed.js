@@ -37,7 +37,7 @@ const ITEMS = [
   [13, 'Kabras', 'Server room migration', 'Moved to the new server room.', 'Complete', 100, false],
   [14, 'Kabras', 'Warehouse project', 'Final days; on track for completion.', 'In progress', 90, false],
   [15, 'Kabras', 'Kabras improvement plan', 'Started and in progress.', 'In progress', 15, false],
-  [16, 'Kabras', 'Shembere Yard plan', 'Plan completed; awaiting client approval.', 'Submitted', 90, true],
+  [16, 'Kabras', 'Shamberere Yard plan', 'Plan completed; awaiting client approval.', 'Submitted', 90, true],
   [17, 'Menengai', 'Radio system', 'Recce complete, LPO issued; moving to installation.', 'In progress', 60, false],
   [18, 'Menengai', 'CCTV camera plan', 'Recce complete; plan awaiting submission.', 'In progress', 40, false],
   [19, 'Menengai', 'Packhouse & RAI MDF installation', 'Equipment in country and ready to install.', 'In progress', 30, false],
@@ -64,12 +64,12 @@ const links = tx(db, () => {
     const { lastInsertRowid: id } = insItem.run(projectId, no, site, title, info, stage, pct,
       sub ? 'awaiting' : 'draft', sub ? 1 : 0, sub ? SUBMITTED_AT : null);
     if (sub) insEvent.run(id, 1, 'submitted', 'team', '', SUBMITTED_AT);
-    if (no === 16) {
-      insEvent.run(id, 1, 'comment', 'client', 'Could you clarify the proposed yard access points?', '2026-10-10T10:12:00.000Z');
-      insEvent.run(id, 1, 'comment', 'team', 'We can add an access note to the plan before your review.', '2026-10-10T10:40:00.000Z');
-    }
   }
-  return { client: createClientLink(db, projectId, { label: 'RAI Group' }) };
+  const client = createClientLink(db, projectId, { label: 'RAI Group' });
+  const insMessage = db.prepare('INSERT INTO messages (project_id, link_id, author, text, batch, created_at) VALUES (?, ?, ?, ?, ?, ?)');
+  insMessage.run(projectId, client.id, 'client', 'Could you clarify the proposed yard access points on the Shamberere plan?', 'seed-1', '2026-10-10T10:12:00.000Z');
+  insMessage.run(projectId, client.id, 'team', 'We can add an access note to the plan before your review.', 'seed-2', '2026-10-10T10:40:00.000Z');
+  return { client };
 });
 
 console.log(`Seeded ${ITEMS.length} items.\n`);

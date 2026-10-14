@@ -1,57 +1,47 @@
 import { useEffect, useState } from 'react';
-import { useAction, useMarkRead, useLive, useTypingSignal } from './api.js';
+import { ChatDock } from './Chat.jsx';
+import { useAction, useUpload, MAX_FILE } from './api.js';
 import { plural, liveEvents, isSubmitted, siteStats, dateLong, overview, gaugeBand } from './model.js';
-import { Header, Footer, LogoutButton, Overview, Chip, CHIP_CLIENT, Bar, Thread, History, SiteFilterPill, ItemRow, Unread, Presence, FileList, FileViewer, Icon, Ring, Brand, useSiteFilter, SiteName, GaugeLegend, useCollapsed, GroupHead, FoldAll, useToast, useMedia } from './ui.jsx';
+import { Header, Footer, LogoutButton, Overview, Chip, CHIP_CLIENT, Bar, Thread, History, SiteFilterPill, ItemRow, Unread, Presence, FileList, FileViewer, FilePicker, PendingFiles, FeedbackEntry, linkLabel, Icon, Ring, Brand, useSiteFilter, SiteName, GaugeLegend, useCollapsed, GroupHead, FoldAll, useToast, useMedia } from './ui.jsx';
 
 const LABELS = { 'Awaiting client': 'Awaiting you', 'Client decided': 'Decided by you' };
 
-// The decision flow and comment box, shared by the desktop panel and the phone screen.
+// The decision flow, shared by the desktop panel and the phone screen.
 function useItemActions(item, toast) {
   const act = useAction({ onError: (e) => toast(e.message) });
   const [mode, setMode] = useState(null);
   const [reason, setReason] = useState('');
   const [reasonErr, setReasonErr] = useState(false);
-  const [draft, setDraft] = useState('');
-  const typing = useTypingSignal(item.no);
   const path = `/items/${item.no}`;
   return {
-    busy: act.isPending, mode, reason, reasonErr, draft,
+    busy: act.isPending, mode, reason, reasonErr,
     onReason: (e) => { setReason(e.target.value); setReasonErr(false); },
-    onDraft: (e) => { setDraft(e.target.value); typing.ping(e.target.value); },
     approve: () => act.mutate({ path: path + '/decision', body: { decision: 'approved', version: item.version } }),
     startChanges: () => setMode('changes'),
+    startReject: () => setMode('reject'),
     cancelChanges: () => { setMode(null); setReason(''); setReasonErr(false); },
     sendChanges: () => {
       if (!reason.trim()) return setReasonErr(true);
       act.mutate(
-        { path: path + '/decision', body: { decision: 'changes', version: item.version, reason } },
+        { path: path + '/decision', body: { decision: mode === 'reject' ? 'rejected' : 'changes', version: item.version, reason } },
         { onSuccess: () => { setMode(null); setReason(''); } }
       );
     },
-    undo: () => act.mutate({ path: path + '/undo' }),
-    post: () => {
-      if (!draft.trim()) return;
-      typing.stop();
-      act.mutate({ path: path + '/comments', body: { text: draft } }, { onSuccess: () => setDraft('') });
-    }
+    undo: () => act.mutate({ path: path + '/undo' })
   };
 }
 
 // The current version was decided through another client's link: shown as an outcome,
 // with no undo.
+// The reason box serves both ways of saying no.
+const REASON = {
+  changes: { label: 'What needs to change?', hint: 'Be specific so the team can act on it', err: 'Add a reason before sending the request.', send: () => 'Send request', cls: 'btn btn-dark' },
+  reject: { label: 'Why are you rejecting this version?', hint: 'Say what is wrong so the team understands', err: 'Add a reason before rejecting.', send: (v) => `Reject version ${v}`, cls: 'btn btn-danger' }
+};
+
 function decidedByOther(item) {
   const d = liveEvents(item).filter((e) => e.kind === 'decision' && e.version === item.version);
   return !!d[d.length - 1]?.other;
-}
-
-// The team's presence for this client, and whether the team is typing on this item.
-function useTeamLive(no) {
-  const live = useLive();
-  return {
-    state: live.presence.team,
-    seen: live.presence.teamSeen,
-    typing: live.typing[`${no}`] ? [{ key: 'team', who: 'Project team', initials: 'PT', av: 'av-team' }] : []
-  };
 }
 
 // Files the team attached for review: open to read, or download.
@@ -73,14 +63,158 @@ function ItemFiles({ item, phone }) {
   );
 }
 
+// Feedback: notes, recommendations, links and files for the project team, kept apart
+// from the conversation. Only this client and the team see it. Files upload after the
+// entry exists, one by one, onto that entry.
+const FEEDBACK_FILES = 10;
+function webLink(raw) {
+  const s = raw.trim();
+  if (!s) return null;
+  try {
+    const u = new URL(/^[a-z][a-z0-9+.-]*:/i.test(s) ? s : `https://${s}`);
+    return /^https?:$/.test(u.protocol) && u.hostname.includes('.') ? u.href : null;
+  } catch {
+    return null;
+  }
+}
+
+function FeedbackSection({ item, toast, phone }) {
+  const act = useAction({ onError: (e) => toast(e.message) });
+  const upload = useUpload();
+  const [open, setOpen] = useState(false);
+  const [text, setText] = useState('');
+  const [links, setLinks] = useState([]);
+  const [linkDraft, setLinkDraft] = useState('');
+  const [linkErr, setLinkErr] = useState(null);
+  const [pending, setPending] = useState([]);
+  const [progress, setProgress] = useState(null);
+  const [tried, setTried] = useState(false);
+  const [removing, setRemoving] = useState(null);
+  const mine = [...item.feedback].reverse();
+  const tooBig = pending.filter((p) => p.size > MAX_FILE);
+  const busy = act.isPending || !!progress;
+  const id = `fb-${phone ? 'm' : 'd'}-${item.no}`;
+
+  const reset = () => { setOpen(false); setText(''); setLinks([]); setLinkDraft(''); setLinkErr(null); setPending([]); setTried(false); };
+  // Returns the list with the typed link added, or null when the typed text is not a web link.
+  const withDraft = () => {
+    if (!linkDraft.trim()) return links;
+    const href = webLink(linkDraft);
+    if (!href) { setLinkErr('That is not a web link. Paste the full address, for example https://drive.google.com/…'); return null; }
+    if (links.length >= 10 && !links.includes(href)) { setLinkErr('Add up to 10 links.'); return null; }
+    return links.includes(href) ? links : [...links, href];
+  };
+  const addLink = () => {
+    const next = withDraft();
+    if (!next) return;
+    setLinks(next); setLinkDraft(''); setLinkErr(null);
+  };
+  const pick = (list) => {
+    const merged = [...pending, ...list.filter((n) => !pending.some((c) => c.name === n.name && c.size === n.size))];
+    if (merged.length > FEEDBACK_FILES) toast(`Feedback can carry ${FEEDBACK_FILES} files. The rest were left out.`);
+    setPending(merged.slice(0, FEEDBACK_FILES));
+  };
+  const send = (e) => {
+    e.preventDefault();
+    setTried(true);
+    const allLinks = withDraft();
+    if (!text.trim() || !allLinks || tooBig.length) return;
+    const before = new Set(item.feedback.map((f) => f.id));
+    act.mutate({ path: `/items/${item.no}/feedback`, body: { text, links: allLinks } }, {
+      onSuccess: async (snap) => {
+        const fb = snap.items.find((i) => i.no === item.no)?.feedback.find((f) => !before.has(f.id));
+        let failed = [];
+        if (pending.length && fb) {
+          try {
+            failed = await upload(item.no, pending, setProgress, fb.id);
+          } catch {
+            return;
+          }
+          setProgress(null);
+        }
+        toast(failed.length
+          ? `Feedback sent, but ${failed.length === 1 ? `${failed[0].name} was` : `${failed.length} files were`} not attached.`
+          : 'Feedback sent to the project team');
+        reset();
+      }
+    });
+  };
+  const remove = (fb) => {
+    setRemoving(fb.id);
+    act.mutate({ path: `/items/${item.no}/feedback/${fb.id}`, method: 'DELETE' }, {
+      onSuccess: () => toast('Feedback removed'),
+      onSettled: () => setRemoving(null)
+    });
+  };
+
+  return (
+    <section className={`detail-sec fb${phone ? ' fb-phone' : ''}`} aria-labelledby={`${id}-title`}>
+      <div className="review-sec-head">
+        <h3 id={`${id}-title`}>Your feedback</h3>
+        {mine.length > 0 && <span className="num small muted">{plural(mine.length, 'entry', 'entries')}</span>}
+      </div>
+      <p className="fb-intro">Notes, recommendations, links and files for the project team. Separate from messages; only you and the team see it.</p>
+      {mine.length > 0 && (
+        <ul className="fb-list">
+          {mine.map((fb) => <FeedbackEntry key={fb.id} fb={fb} perspective="client" onRemove={() => remove(fb)} busy={removing === fb.id} />)}
+        </ul>
+      )}
+      {!open ? (
+        <button type="button" className="btn btn-s fb-add" onClick={() => setOpen(true)}>{Icon.plus()}{mine.length ? 'Add more feedback' : 'Add feedback'}</button>
+      ) : (
+        <form className="fb-form" onSubmit={send} noValidate>
+          <label className="label" htmlFor={`${id}-text`}>Notes and recommendations</label>
+          <textarea id={`${id}-text`} className="field" rows={phone ? 5 : 4} value={text} onChange={(e) => setText(e.target.value)} maxLength={4000}
+            placeholder="What works, what should change, and what you recommend" aria-invalid={tried && !text.trim()} autoFocus />
+          {tried && !text.trim() && <p role="alert" className="field-err">Write your feedback before sending it.</p>}
+
+          <label className="label fb-label" htmlFor={`${id}-link`}>Links <span className="label-opt">Optional</span></label>
+          <div className="fb-link-add">
+            <input id={`${id}-link`} type="url" inputMode="url" className="field" value={linkDraft} autoComplete="off" spellCheck={false}
+              onChange={(e) => { setLinkDraft(e.target.value); setLinkErr(null); }}
+              onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); addLink(); } }}
+              placeholder="Paste a link: a shared folder, a document, a photo album" aria-invalid={!!linkErr} />
+            <button type="button" className="btn btn-s" onClick={addLink} disabled={!linkDraft.trim()}>Add link</button>
+          </div>
+          {linkErr && <p role="alert" className="field-err">{linkErr}</p>}
+          {links.length > 0 && (
+            <ul className="fb-links fb-links-edit">
+              {links.map((href) => {
+                const l = linkLabel(href);
+                return (
+                  <li key={href}>
+                    <span className="fb-link" title={href}>{Icon.link(14)}<span className="fb-link-host">{l.host}</span>{l.rest && <span className="fb-link-rest">{l.rest}</span>}</span>
+                    <button type="button" className="file-act" onClick={() => setLinks(links.filter((x) => x !== href))} aria-label={`Remove link ${l.host}`} title="Remove">{Icon.close(14)}</button>
+                  </li>
+                );
+              })}
+            </ul>
+          )}
+
+          <span className="label fb-label">Files <span className="label-opt">Optional</span></span>
+          <PendingFiles files={pending} disabled={busy} onRemove={(i) => setPending(pending.filter((_, j) => j !== i))}
+            error={(p) => (p.size > MAX_FILE ? 'over 25 MB, remove it to continue' : null)} />
+          <FilePicker onPick={pick} progress={progress} disabled={busy} hint={`Photos, PDFs and documents · up to 25 MB each, ${FEEDBACK_FILES} per feedback`} />
+
+          <div className="fb-actions">
+            <button type="button" className="btn btn-s" onClick={reset} disabled={busy}>Cancel</button>
+            <button type="submit" className="btn btn-p" disabled={busy || tooBig.length > 0} aria-busy={busy}>{progress ? 'Uploading…' : act.isPending ? 'Sending…' : 'Send feedback'}</button>
+          </div>
+        </form>
+      )}
+    </section>
+  );
+}
+
 function summary(data) {
   const submitted = data.items.filter(isSubmitted);
   const approved = submitted.filter((i) => i.status === 'approved').length;
   const changes = submitted.filter((i) => i.status === 'changes').length;
-  const remaining = submitted.length - approved - changes;
+  const rejected = submitted.filter((i) => i.status === 'rejected').length;
+  const remaining = submitted.length - approved - changes - rejected;
   return {
-    submitted, approved, changes, remaining,
-    decisionSummary: `${approved} approved · ${plural(changes, 'change')} requested · ${remaining} waiting`
+    submitted, approved, changes: changes + rejected, remaining,
+    decisionSummary: `${approved} approved · ${plural(changes, 'change')} requested${rejected ? ` · ${rejected} rejected` : ''} · ${remaining} waiting`
   };
 }
 
@@ -95,7 +229,7 @@ function DecisionHead({ s, className, label }) {
           ? <>Your decision is needed on <span className="decide-count num">{s.remaining}</span> {s.remaining === 1 ? 'item' : 'items'}</>
           : 'Every submitted item has a decision'}
       </h1>
-      <p className="decide-sub">{s.remaining > 0 ? 'Open each one to approve it or ask for changes.' : 'Nothing is waiting on you right now.'}</p>
+      <p className="decide-sub">{s.remaining > 0 ? 'Open each one to approve it, ask for changes or reject it.' : 'Nothing is waiting on you right now.'}</p>
     </div>
   );
 }
@@ -103,7 +237,7 @@ function DecisionHead({ s, className, label }) {
 function Segments({ submitted }) {
   return (
     <div className="segments" aria-hidden="true">
-      {submitted.map((i) => <span key={i.no} className={i.status === 'approved' ? 's-approved' : i.status === 'changes' ? 's-changes' : ''} />)}
+      {submitted.map((i) => <span key={i.no} className={i.status === 'approved' ? 's-approved' : i.status === 'changes' ? 's-changes' : i.status === 'rejected' ? 's-rejected' : ''} />)}
     </div>
   );
 }
@@ -193,6 +327,7 @@ function ClientDesktop({ data }) {
         </div>
       </main>
       <Footer />
+      <ChatDock data={data} perspective="client" toast={toast} />
       {toastNode}
     </div>
   );
@@ -203,12 +338,10 @@ function ClientDesktop({ data }) {
 function ClientDetail({ item, toast, open, onClose }) {
   const a = useItemActions(item, toast);
   const sub = isSubmitted(item);
-  const canDecide = item.status === 'awaiting' && a.mode !== 'changes';
-  const requesting = item.status === 'awaiting' && a.mode === 'changes';
-  const comments = item.events.filter((e) => !e.undone && !e.other && (e.kind === 'comment' || e.kind === 'decision')).length;
+  const canDecide = item.status === 'awaiting' && !a.mode;
+  const requesting = item.status === 'awaiting' && !!a.mode;
+  const r = REASON[a.mode || 'changes'];
   const byOther = decidedByOther(item);
-  const team = useTeamLive(item.no);
-  useMarkRead(item);
   return (
     <aside aria-label="Selected item" className={open ? 'detail review open' : 'detail review'}>
       <div className="close-sm">
@@ -238,20 +371,8 @@ function ClientDetail({ item, toast, open, onClose }) {
         </section>
 
         <ItemFiles item={item} />
+        <FeedbackSection item={item} toast={toast} />
 
-        <section className="detail-sec" aria-labelledby="conv-title">
-          <div className="review-sec-head">
-            <h3 id="conv-title">Conversation</h3><span className="num small muted">{plural(comments, 'comment')}</span>
-          </div>
-          <p className="conv-presence"><Presence state={team.state} lastSeen={team.seen} label="Project team" /></p>
-          <Thread item={item} perspective="client" typing={team.typing} />
-          <label className="label" htmlFor="comment" style={{ marginTop: 16 }}>Add a comment</label>
-          <textarea id="comment" className="field review-compose" rows={2} value={a.draft} onChange={a.onDraft} placeholder="Ask a question or add context" />
-          <div className="review-compose-foot">
-            <span className="small muted">Visible to you and the project team. A comment is not a decision.</span>
-            <button className="btn btn-s" onClick={a.post} disabled={a.busy || !a.draft.trim()} aria-busy={a.busy}>Post comment</button>
-          </div>
-        </section>
 
         <History item={item} className="detail-sec" />
       </div>
@@ -261,6 +382,7 @@ function ClientDetail({ item, toast, open, onClose }) {
           <>
             <p className="review-dock-note">Your decision applies only to version {item.version}.</p>
             <div className="review-dock-actions">
+              <button className="btn btn-s btn-reject" onClick={a.startReject} disabled={a.busy}>Reject</button>
               <button className="btn btn-s" onClick={a.startChanges} disabled={a.busy}>Request changes</button>
               <button className="btn btn-p" onClick={a.approve} disabled={a.busy} aria-busy={a.busy}>{Icon.check()}{item.version > 1 ? `Approve version ${item.version}` : 'Approve'}</button>
             </div>
@@ -268,12 +390,12 @@ function ClientDetail({ item, toast, open, onClose }) {
         )}
         {requesting && (
           <>
-            <label className="label" htmlFor="reason">What needs to change?</label>
-            <textarea id="reason" className="field" rows={3} value={a.reason} onChange={a.onReason} aria-invalid={a.reasonErr} placeholder="Be specific so the team can act on it" autoFocus />
-            {a.reasonErr && <p role="alert" className="field-err">Add a reason before sending the request.</p>}
+            <label className="label" htmlFor="reason">{r.label}</label>
+            <textarea key={a.mode} id="reason" className="field" rows={3} value={a.reason} onChange={a.onReason} aria-invalid={a.reasonErr} placeholder={r.hint} autoFocus />
+            {a.reasonErr && <p role="alert" className="field-err">{r.err}</p>}
             <div className="review-dock-actions">
               <button className="btn btn-s" onClick={a.cancelChanges}>Cancel</button>
-              <button className="btn btn-dark" onClick={a.sendChanges} disabled={a.busy} aria-busy={a.busy}>{a.busy ? 'Sending…' : 'Send request'}</button>
+              <button className={r.cls} onClick={a.sendChanges} disabled={a.busy} aria-busy={a.busy}>{a.busy ? 'Sending…' : r.send(item.version)}</button>
             </div>
           </>
         )}
@@ -289,7 +411,13 @@ function ClientDetail({ item, toast, open, onClose }) {
             {!byOther && <button className="btn-link" onClick={a.undo} disabled={a.busy}>Undo</button>}
           </div>
         )}
-        {item.status === 'draft' && <p className="review-dock-note">Not submitted yet. You can decide once the project team submits it. Comments are open now.</p>}
+        {item.status === 'rejected' && (
+          <div className="review-dock-line">
+            <p><span>{byOther ? `Another reviewer rejected version ${item.version}.` : `You rejected version ${item.version}.`} The team can rework it and submit a new version.</span></p>
+            {!byOther && <button className="btn-link" onClick={a.undo} disabled={a.busy}>Undo</button>}
+          </div>
+        )}
+        {item.status === 'draft' && <p className="review-dock-note">Not submitted yet. You can decide once the project team submits it. Questions go in Messages.</p>}
       </footer>
     </aside>
   );
@@ -306,7 +434,7 @@ function ClientPhone({ data }) {
   const [tab, setTab] = useState('review');
   const [sel, setSel] = useState(null);
   const item = sel != null && data.items.find((i) => i.no === sel);
-  if (item) return <PhoneDetail key={item.no} item={item} toast={toast} toastNode={toastNode} onBack={() => setSel(null)} />;
+  if (item) return <PhoneDetail key={item.no} data={data} item={item} toast={toast} toastNode={toastNode} onBack={() => setSel(null)} />;
 
   const s = summary(data);
   const ov = overview(data.items, LABELS);
@@ -424,20 +552,19 @@ function ClientPhone({ data }) {
         })}
       </div>
       <Footer lock note="Work percentages are estimates. Your link and code are private, so please don't forward them." />
+      <ChatDock data={data} perspective="client" toast={toast} />
       {toastNode}
     </div>
   );
 }
 
-function PhoneDetail({ item, toast, toastNode, onBack }) {
+function PhoneDetail({ data, item, toast, toastNode, onBack }) {
   const a = useItemActions(item, toast);
-  const canDecide = item.status === 'awaiting' && a.mode !== 'changes';
-  const requesting = item.status === 'awaiting' && a.mode === 'changes';
+  const canDecide = item.status === 'awaiting' && !a.mode;
+  const requesting = item.status === 'awaiting' && !!a.mode;
+  const r = REASON[a.mode || 'changes'];
   const showBar = item.status === 'awaiting';
-  const comments = item.events.filter((e) => !e.undone && !e.other && (e.kind === 'comment' || e.kind === 'decision')).length;
   const byOther = decidedByOther(item);
-  const team = useTeamLive(item.no);
-  useMarkRead(item);
   return (
     <div className="m-shell">
       <header className="m-top" style={{ justifyContent: 'flex-start', gap: 4, padding: '0 8px' }}>
@@ -461,12 +588,13 @@ function PhoneDetail({ item, toast, toastNode, onBack }) {
         </dl>
 
         <ItemFiles item={item} phone />
+        <FeedbackSection item={item} toast={toast} phone />
 
         {requesting && (
           <div style={{ marginTop: 20 }}>
-            <label className="label" htmlFor="m-reason">What needs to change?</label>
-            <textarea id="m-reason" className="field" rows={4} value={a.reason} onChange={a.onReason} aria-invalid={a.reasonErr} placeholder="Be specific so the team can act on it" autoFocus />
-            {a.reasonErr && <p role="alert" className="field-err">Add a reason before sending the request.</p>}
+            <label className="label" htmlFor="m-reason">{r.label}</label>
+            <textarea key={a.mode} id="m-reason" className="field" rows={4} value={a.reason} onChange={a.onReason} aria-invalid={a.reasonErr} placeholder={r.hint} autoFocus />
+            {a.reasonErr && <p role="alert" className="field-err">{r.err}</p>}
           </div>
         )}
         {item.status === 'approved' && (
@@ -479,24 +607,21 @@ function PhoneDetail({ item, toast, toastNode, onBack }) {
             <span>Changes requested{byOther ? ' by another reviewer' : ''}. The team will revise and resubmit.</span>{!byOther && <button className="btn-link" onClick={a.undo} disabled={a.busy}>Undo</button>}
           </div>
         )}
+        {item.status === 'rejected' && (
+          <div className="m-banner m-banner-rejected">
+            <span>{byOther ? 'Another reviewer rejected' : 'You rejected'} version {item.version}. The team can submit a new version.</span>{!byOther && <button className="btn-link" onClick={a.undo} disabled={a.busy}>Undo</button>}
+          </div>
+        )}
         {item.status === 'draft' && <p className="ink2" style={{ marginTop: 20 }}>Not submitted yet. You can decide once the project team submits it.</p>}
-        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'baseline', marginTop: 28 }}>
-          <h2 style={{ fontSize: 15, fontWeight: 600 }}>Conversation</h2><span className="num small muted">{plural(comments, 'comment')}</span>
-        </div>
-        <p className="conv-presence"><Presence state={team.state} lastSeen={team.seen} label="Project team" /></p>
-        <Thread item={item} perspective="client" typing={team.typing} />
-        <label className="label" htmlFor="m-comment" style={{ marginTop: 20 }}>Add a comment</label>
-        <textarea id="m-comment" className="field" rows={3} value={a.draft} onChange={a.onDraft} placeholder="Ask a question or add context" style={{ resize: 'none' }} />
-        <button className="btn btn-s m-full" style={{ marginTop: 10 }} onClick={a.post} disabled={a.busy || !a.draft.trim()}>Post comment</button>
-        <p className="small muted" style={{ marginTop: 8 }}>Visible to you and the project team. A comment is not a decision.</p>
         <History item={item} className="m-history" />
       </div>
       {showBar && (
         <div className="m-bar">
-          {canDecide && <><button className="btn btn-s" onClick={a.startChanges} disabled={a.busy}>Request changes</button><button className="btn btn-p" onClick={a.approve} disabled={a.busy}>Approve</button></>}
-          {requesting && <><button className="btn btn-s" onClick={a.cancelChanges}>Cancel</button><button className="btn btn-dark" onClick={a.sendChanges} disabled={a.busy}>Send request</button></>}
+          {canDecide && <><button className="btn btn-s btn-reject" onClick={a.startReject} disabled={a.busy}>Reject</button><button className="btn btn-s" onClick={a.startChanges} disabled={a.busy}>Changes</button><button className="btn btn-p" onClick={a.approve} disabled={a.busy}>Approve</button></>}
+          {requesting && <><button className="btn btn-s" onClick={a.cancelChanges}>Cancel</button><button className={r.cls} onClick={a.sendChanges} disabled={a.busy}>{a.mode === 'reject' ? 'Reject' : 'Send request'}</button></>}
         </div>
       )}
+      <ChatDock data={data} perspective="client" toast={toast} lift={showBar} />
       {toastNode}
     </div>
   );
