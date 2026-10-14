@@ -56,3 +56,49 @@ jobs:
           labels: ${{ steps.meta.outputs.labels }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
+
+  deploy:
+    # Ships the image just published to the server. The registry login uses this job's
+    # own token, which expires when the job ends, so the server keeps no GitHub credential.
+    needs: image
+    if: github.ref == 'refs/heads/main'
+    environment:
+      name: production
+      url: https://13.246.242.87
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: read
+    concurrency:
+      group: deploy-production
+      cancel-in-progress: false
+    env:
+      DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
+      DEPLOY_USER: ${{ secrets.DEPLOY_USER }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: SSH key
+        env:
+          DEPLOY_KEY: ${{ secrets.DEPLOY_KEY }}
+          KNOWN_HOSTS: ${{ secrets.DEPLOY_KNOWN_HOSTS }}
+        run: |
+          install -m 700 -d ~/.ssh
+          printf '%s\n' "$DEPLOY_KEY" > ~/.ssh/deploy && chmod 600 ~/.ssh/deploy
+          if [ -n "$KNOWN_HOSTS" ]; then printf '%s\n' "$KNOWN_HOSTS" > ~/.ssh/known_hosts
+          else ssh-keyscan -t ed25519 "$DEPLOY_HOST" > ~/.ssh/known_hosts; fi
+          printf 'Host target\n  HostName %s\n  User %s\n  IdentityFile ~/.ssh/deploy\n  IdentitiesOnly yes\n' "$DEPLOY_HOST" "$DEPLOY_USER" > ~/.ssh/config
+      - name: Copy compose files
+        run: scp compose.yaml Caddyfile target:project-manager/
+      - name: Pull and restart
+        env:
+          TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          IMAGE="ghcr.io/ogc-ltd/project-manager:sha-${GITHUB_SHA::7}"
+          echo "$TOKEN" | ssh target "docker login ghcr.io -u '${{ github.actor }}' --password-stdin"
+          ssh target "set -e; trap 'docker logout ghcr.io >/dev/null' EXIT
+            cd ~/project-manager
+            export IMAGE='$IMAGE'
+            docker compose pull app
+            docker compose up -d --wait
+            docker image prune -f >/dev/null
+            docker compose ps"

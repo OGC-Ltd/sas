@@ -90,7 +90,9 @@ The provided `compose.yaml` runs the app behind [Caddy](https://caddyserver.com)
    docker compose exec app node server/links.js
    ```
 
-To update to the latest image:
+**Continuous deployment.** Every push to `main` deploys automatically, once the tests pass and the image is published. The `deploy` job connects over SSH, copies `compose.yaml` and `Caddyfile`, pulls the image for that exact commit and restarts the stack. It uses the `production` environment secrets `DEPLOY_HOST`, `DEPLOY_USER`, `DEPLOY_KEY` and `DEPLOY_KNOWN_HOSTS`. The registry login uses the job's own short-lived token, so the server stores no GitHub credential.
+
+To update by hand to the latest image:
 
 ```bash
 docker compose pull && docker compose up -d
