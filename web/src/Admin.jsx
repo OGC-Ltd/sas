@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { useAction, useMarkRead, useUpload, MAX_FILE } from './api.js';
 import { ClientLinks } from './ClientLinks.jsx';
 import { ChatDock } from './Chat.jsx';
-import { plural, siteStats, siteLogo, latestChangeRequest, dateLong } from './model.js';
+import { plural, siteStats, siteLogo, latestChangeRequest, dateLong, dateTimeLong } from './model.js';
 import { Header, Footer, Overview, Bar, Chip, CHIP_ADMIN, Thread, History, Presence, initialsOf, FileList, FilePicker, FileViewer, PendingFiles, FeedbackEntry, fileSize, SiteFilterPill, ItemRow, Icon, useSiteFilter, useCollapsed, GroupHead, FoldAll, useToast } from './ui.jsx';
 
 const TABS = [
@@ -15,6 +15,7 @@ const TABS = [
 
 export default function Admin({ data }) {
   const [toastNode, toast] = useToast();
+  const [now, setNow] = useState(Date.now());
   const [tab, setTab] = useState('all');
   const filter = useSiteFilter(data.sites);
   const collapsed = useCollapsed(data.sites);
@@ -25,6 +26,11 @@ export default function Admin({ data }) {
   const [share, setShare] = useState(false);
   const [adding, setAdding] = useState(false);
   const act = useAction({ onError: (e) => toast(e.message) });
+  useEffect(() => {
+    if (!data.deletedItems?.length) return undefined;
+    const timer = setInterval(() => setNow(Date.now()), 500);
+    return () => clearInterval(timer);
+  }, [data.deletedItems?.length]);
 
   const items = data.items;
   const count = (st) => items.filter((i) => i.status === st).length;
@@ -79,14 +85,17 @@ export default function Admin({ data }) {
           filter={filter}
         />
 
-        {data.deletedItems?.length > 0 && (
+        {data.deletedItems?.some((it) => Date.parse(it.undoUntil) > now) && (
           <section className="deleted-items" aria-label="Deleted items">
-            <p>Deleted items are hidden from clients. Restore one to bring it back.</p>
+            <p>Deleted items disappear permanently after 30 seconds.</p>
             <ul>
-              {data.deletedItems.map((deleted) => (
+              {data.deletedItems.filter((it) => Date.parse(it.undoUntil) > now).map((deleted) => (
                 <li key={deleted.no}>
                   <span>Item {deleted.no}: {deleted.title} · {deleted.site}</span>
-                  <button type="button" className="btn-link" disabled={act.isPending} onClick={() => restoreItem(deleted)}>Undo delete</button>
+                  <span className="deleted-item-undo">
+                    <span className="muted small">{Math.ceil((Date.parse(deleted.undoUntil) - now) / 1000)}s</span>
+                    <button type="button" className="btn-link" disabled={act.isPending} onClick={() => restoreItem(deleted)}>Undo</button>
+                  </span>
                 </li>
               ))}
             </ul>
@@ -182,10 +191,17 @@ function Editor({ item, links, act, toast, stages, open, onDelete, onClose }) {
           <span>Item {item.no} · {item.site}</span><span>{item.status === 'draft' ? 'Draft' : `Version ${item.version}`}</span>
         </div>
         <h2>{item.title}</h2>
-        <Chip status={item.status} map={CHIP_ADMIN} />
-        <button type="button" className="btn btn-danger btn-s review-delete" onClick={() => onDelete(item)} disabled={act.isPending}>
-          Delete item
-        </button>
+        <div className="review-head-status">
+          <Chip status={item.status} map={CHIP_ADMIN} />
+          <button type="button" className="ch-delete review-delete" onClick={() => onDelete(item)} disabled={act.isPending}
+            aria-label={`Delete item ${item.no}`} title="Delete item">
+            {Icon.trash(16)}
+          </button>
+        </div>
+        <div className="review-head-dates">
+          <span>Created {dateTimeLong(item.createdAt)}</span>
+          <span>Updated {dateTimeLong(item.updatedAt)}</span>
+        </div>
       </header>
 
       <div className="review-scroll">

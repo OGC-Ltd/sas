@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { ChatDock } from './Chat.jsx';
 import { useAction, useUpload, MAX_FILE } from './api.js';
-import { plural, liveEvents, isSubmitted, siteStats, dateLong, overview, gaugeBand } from './model.js';
+import { plural, liveEvents, isSubmitted, siteStats, dateLong, dateTimeLong, overview, gaugeBand } from './model.js';
 import { Header, Footer, LogoutButton, Overview, Chip, CHIP_CLIENT, Bar, Thread, History, SiteFilterPill, ItemRow, Unread, Presence, FileList, FileViewer, FilePicker, PendingFiles, FeedbackEntry, linkLabel, Icon, Ring, Brand, useSiteFilter, SiteName, GaugeLegend, useCollapsed, GroupHead, FoldAll, useToast, useMedia } from './ui.jsx';
 
 const LABELS = { 'Awaiting client': 'Awaiting you', 'Client decided': 'Decided by you' };
@@ -352,6 +352,10 @@ function ClientDetail({ item, toast, open, onClose }) {
         <div className="mono review-meta"><span>Item {item.no} · {item.site}</span>{sub && <span>Version {item.version}</span>}</div>
         <h2>{item.title}</h2>
         <Chip status={item.status} map={CHIP_CLIENT} />
+        <div className="review-head-dates">
+          <span>Created {dateTimeLong(item.createdAt)}</span>
+          <span>Updated {dateTimeLong(item.updatedAt)}</span>
+        </div>
       </header>
 
       <div className="review-scroll">
@@ -572,10 +576,16 @@ function PhoneDetail({ data, item, toast, toastNode, onBack }) {
         <span className="mono" style={{ fontSize: 13, color: 'var(--ink-2)' }}>Item {item.no} · {item.site}</span>
       </header>
       <div className={showBar ? 'm-body with-bar' : 'm-body'}>
+        <header className="m-item-head">
         {item.status === 'draft'
           ? <span className="chip" style={{ background: 'var(--chip-neutral)', color: 'var(--ink-2)' }}>Not submitted</span>
           : <Chip status={item.status} map={CHIP_CLIENT} />}
         <h1 style={{ marginTop: 10, fontSize: 22, lineHeight: 1.25, fontWeight: 600, letterSpacing: '-0.015em' }}>{item.title}</h1>
+        <div className="review-head-dates">
+          <span>Created {dateTimeLong(item.createdAt)}</span>
+          <span>Updated {dateTimeLong(item.updatedAt)}</span>
+        </div>
+        </header>
         <p style={{ marginTop: 10, fontSize: 15, color: 'var(--ink-body)' }}>{item.info}</p>
         {item.version > 1 && item.changeNote && (
           <div className="note"><div className="note-title">What changed since version {item.version - 1}</div><p className="msg-text">{item.changeNote}</p></div>

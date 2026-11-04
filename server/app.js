@@ -7,6 +7,7 @@ import { tx, createClientLink, newCode, normaliseCode, linkStatus, adminDigits, 
 
 export const STAGES = ['In progress', 'Testing', 'Ready to submit', 'Submitted', 'Complete'];
 const MAX_TEXT = 4000;
+const ITEM_UNDO_MS = 30 * 1000;
 const COOKIE = 'pm_sid';
 // Sessions stay on until logout. Browsers cap a cookie at 400 days, so that is the ceiling.
 const SESSION_MAX_AGE = 400 * 24 * 60 * 60;
@@ -51,6 +52,32 @@ class HttpError extends Error {
   }
 }
 
+function purgeExpiredItems(db, filesDir) {
+  const expired = db.prepare(`SELECT id FROM items
+                              WHERE deleted_at IS NOT NULL
+                                AND julianday(deleted_at) <= julianday('now', '-30 seconds')`).all();
+  for (const { id } of expired) {
+    const files = db.prepare('SELECT stored FROM files WHERE item_id = ?').all(id);
+    for (const file of files) {
+      try {
+        unlinkSync(join(filesDir, file.stored));
+      } catch (e) {
+        if (e.code !== 'ENOENT') throw e;
+      }
+    }
+    tx(db, () => {
+      db.prepare('DELETE FROM reads WHERE item_id = ?').run(id);
+      db.prepare('DELETE FROM events WHERE item_id = ?').run(id);
+      db.prepare('DELETE FROM files WHERE item_id = ?').run(id);
+      db.prepare('DELETE FROM feedback WHERE item_id = ?').run(id);
+      // Keep the item number reserved, but erase the item and its review data.
+      db.prepare(`UPDATE items SET title = '', site = '', info = '', stage = 'In progress',
+                  pct = 0, status = 'draft', version = 0, submitted_at = NULL, change_note = ''
+                  WHERE id = ?`).run(id);
+    });
+  }
+}
+
 const text = (v, field, { required = true, max = MAX_TEXT } = {}) => {
   const s = typeof v === 'string' ? v.trim() : '';
   if (required && !s) throw new HttpError(400, 'invalid', `${field} is required`);
@@ -71,7 +98,7 @@ function itemRow(r) {
   return {
     no: r.no, site: r.site, title: r.title, info: r.info, stage: r.stage, pct: r.pct,
     status: r.status, version: r.version, submittedAt: r.submitted_at, changeNote: r.change_note,
-    updatedAt: r.updated_at
+    createdAt: r.created_at, updatedAt: r.updated_at
   };
 }
 function fileRow(f) {
@@ -223,7 +250,10 @@ export function snapshot(db, projectId, role, linkId = null) {
   if (role === 'admin') {
     out.links = db.prepare("SELECT * FROM links WHERE project_id = ? AND role = 'client' ORDER BY id DESC")
       .all(projectId).map(linkRow);
-    out.deletedItems = db.prepare('SELECT no, title, site, deleted_at AS deletedAt FROM items WHERE project_id = ? AND deleted_at IS NOT NULL ORDER BY deleted_at DESC')
+    out.deletedItems = db.prepare(`SELECT no, title, site, deleted_at AS deletedAt,
+                                   strftime('%Y-%m-%dT%H:%M:%fZ', deleted_at, '+30 seconds') AS undoUntil
+                                   FROM items WHERE project_id = ? AND deleted_at IS NOT NULL
+                                   AND julianday(deleted_at) > julianday('now', '-30 seconds') ORDER BY deleted_at DESC`)
       .all(projectId);
   }
   return out;
@@ -271,6 +301,15 @@ const LINK_ENDED = {
 
 export function createApp(db, { webDist, filesDir = mkdtempSync(join(tmpdir(), 'pm-files-')), secureCookies = process.env.COOKIE_SECURE === '1' } = {}) {
   mkdirSync(filesDir, { recursive: true });
+  const cleanupExpiredItems = () => {
+    try {
+      purgeExpiredItems(db, filesDir);
+    } catch (e) {
+      console.error('Could not permanently delete expired items', e);
+    }
+  };
+  const itemCleanup = setInterval(cleanupExpiredItems, 1000);
+  itemCleanup.unref();
   const admin = adminDigits();
   const limits = limiter();
   const app = express();
@@ -423,6 +462,14 @@ export function createApp(db, { webDist, filesDir = mkdtempSync(join(tmpdir(), '
     req.sessionId = session.id;
     next();
   });
+  api.use((req, res, next) => {
+    try {
+      purgeExpiredItems(db, filesDir);
+      next();
+    } catch (e) {
+      next(e);
+    }
+  });
 
   // ---- live updates, presence and typing ----
   // Each open page holds one stream. "change" only says something moved; every page
@@ -529,6 +576,7 @@ export function createApp(db, { webDist, filesDir = mkdtempSync(join(tmpdir(), '
     db.prepare(`UPDATE items SET ${keys.map((k) => `${k} = ?`).join(', ')},
                 updated_at = strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id = ?`).run(...keys.map((k) => fields[k]), id);
   };
+  const markItemUpdated = (id) => db.prepare("UPDATE items SET updated_at = strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id = ?").run(id);
   const addEvent = (it, kind, author, { decision = null, body = '', version = it.version, linkId = null } = {}) =>
     db.prepare('INSERT INTO events (item_id, version, kind, author, decision, text, link_id) VALUES (?, ?, ?, ?, ?, ?, ?)')
       .run(it.id, version, kind, author, decision, body, linkId);
@@ -713,25 +761,29 @@ export function createApp(db, { webDist, filesDir = mkdtempSync(join(tmpdir(), '
   // ---- admin ----
   api.post('/items', only('admin'), handle((req) => {
     const next = db.prepare('SELECT COALESCE(MAX(no), 0) + 1 AS n FROM items WHERE project_id = ?').get(req.projectId).n;
-    db.prepare('INSERT INTO items (project_id, no, site, title, info, stage, pct) VALUES (?, ?, ?, ?, ?, ?, ?)').run(
+    const now = new Date().toISOString();
+    db.prepare(`INSERT INTO items (project_id, no, site, title, info, stage, pct, created_at, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(
       req.projectId, next,
       text(req.body.site, 'Site', { max: 120 }), text(req.body.title, 'Title', { max: 300 }),
       text(req.body.info, 'Update', { required: false }),
-      stage(req.body.stage ?? 'In progress'), pct(req.body.pct ?? 0)
+      stage(req.body.stage ?? 'In progress'), pct(req.body.pct ?? 0), now, now
     );
   }));
 
   api.delete('/items/:no', only('admin'), handle((req) => {
     const it = findItem(req);
-    db.prepare("UPDATE items SET deleted_at = strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id = ?").run(it.id);
+    db.prepare("UPDATE items SET deleted_at = strftime('%Y-%m-%dT%H:%M:%fZ','now'), updated_at = strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id = ?").run(it.id);
   }));
 
   api.post('/items/:no/restore', only('admin'), handle((req) => {
     const no = Number(req.params.no);
     const it = Number.isInteger(no) && db.prepare('SELECT id FROM items WHERE project_id = ? AND no = ? AND deleted_at IS NOT NULL')
       .get(req.projectId, no);
-    if (!it) throw new HttpError(404, 'not_found', 'Deleted item not found');
-    db.prepare('UPDATE items SET deleted_at = NULL WHERE id = ?').run(it.id);
+    if (!it || Date.parse(db.prepare('SELECT deleted_at FROM items WHERE id = ?').get(it.id).deleted_at) + ITEM_UNDO_MS <= Date.now()) {
+      throw new HttpError(404, 'not_found', 'Deleted item not found');
+    }
+    db.prepare("UPDATE items SET deleted_at = NULL, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id = ?").run(it.id);
   }));
 
   const fields = (b) => ({ info: text(b.info, 'Update', { required: false }), stage: stage(b.stage), pct: pct(b.pct) });
@@ -783,6 +835,7 @@ export function createApp(db, { webDist, filesDir = mkdtempSync(join(tmpdir(), '
     const links = feedbackLinks(req.body.links);
     db.prepare('INSERT INTO feedback (item_id, link_id, version, text, links) VALUES (?, ?, ?, ?, ?)')
       .run(it.id, req.linkId, it.version, body, JSON.stringify(links));
+    markItemUpdated(it.id);
   }));
 
   api.delete('/items/:no/feedback/:id', only('client'), (req, res, next) => {
@@ -792,6 +845,7 @@ export function createApp(db, { webDist, filesDir = mkdtempSync(join(tmpdir(), '
       tx(db, () => {
         db.prepare('DELETE FROM files WHERE feedback_id = ?').run(fb.id);
         db.prepare('DELETE FROM feedback WHERE id = ?').run(fb.id);
+        markItemUpdated(fb.item_id);
       });
       for (const f of gone) try { unlinkSync(join(filesDir, f.stored)); } catch { /* already gone */ }
       notify(req.projectId);
@@ -831,6 +885,7 @@ export function createApp(db, { webDist, filesDir = mkdtempSync(join(tmpdir(), '
       stored = randomBytes(16).toString('hex');
       writeFileSync(join(filesDir, stored), body);
       db.prepare('INSERT INTO files (item_id, name, type, size, stored, feedback_id) VALUES (?, ?, ?, ?, ?, ?)').run(it.id, name, type, body.length, stored, fb?.id ?? null);
+      markItemUpdated(it.id);
       stored = null;
       notify(req.projectId);
       respond(req, res);
@@ -916,6 +971,7 @@ export function createApp(db, { webDist, filesDir = mkdtempSync(join(tmpdir(), '
       const f = findFile(req);
       if (f.no !== Number(req.params.no) || f.feedback_id) throw new HttpError(404, 'not_found', 'File not found');
       db.prepare('DELETE FROM files WHERE id = ?').run(f.id);
+      markItemUpdated(f.item_id);
       try { unlinkSync(join(filesDir, f.stored)); } catch { /* already gone */ }
       notify(req.projectId);
       respond(req, res);

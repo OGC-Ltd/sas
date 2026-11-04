@@ -76,6 +76,11 @@ export function dateLong(iso) {
   const d = new Date(iso);
   return `${d.getDate()} ${MONTHS[d.getMonth()]} ${d.getFullYear()}`;
 }
+export function dateTimeLong(iso) {
+  if (!iso) return '—';
+  const d = new Date(iso);
+  return `${dateLong(iso)} · ${pad2(d.getHours())}:${pad2(d.getMinutes())}`;
+}
 
 // Logo shown on each site card. Group-wide work carries the RAI Group logo.
 const SITE_LOGOS = {

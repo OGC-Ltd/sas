@@ -451,7 +451,12 @@ select.field, input.field { height: 40px; padding-top: 0; padding-bottom: 0; }
 .review-head { flex: 0 0 auto; padding: 20px 24px 16px; border-bottom: 1px solid var(--rule); }
 .review-meta { display: flex; justify-content: space-between; gap: 12px; }
 .review-head h2 { overflow-wrap: anywhere; }
-.review-delete { margin-top: 12px; }
+.review-head-status { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.review-delete { flex: 0 0 36px; margin: 0; }
+.review-head-dates { display: flex; flex-wrap: wrap; gap: 4px 14px; margin-top: 10px; color: var(--muted); font-size: 11px; line-height: 1.4; font-variant-numeric: tabular-nums; }
+.review-head-dates span { white-space: nowrap; }
+.m-item-head { padding-bottom: 14px; border-bottom: 1px solid var(--rule-soft); }
+.m-item-head .review-head-dates { font-size: 12px; }
 .review-scroll { flex: 1 1 auto; min-height: 0; overflow-y: auto; overscroll-behavior: contain; }
 .review-scroll > .detail-sec:last-child { border-bottom: 0; }
 .review-update { font-size: 15px; color: var(--ink-body); overflow-wrap: anywhere; }
@@ -468,6 +473,7 @@ select.field, input.field { height: 40px; padding-top: 0; padding-bottom: 0; }
 .deleted-items p { margin: 0 0 8px; }
 .deleted-items ul { display: grid; gap: 6px; margin: 0; padding: 0; list-style: none; }
 .deleted-items li { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.deleted-item-undo { display: inline-flex; align-items: center; gap: 8px; flex: 0 0 auto; }
 .deleted-items .btn-link { flex: 0 0 auto; padding: 4px 8px; }
 .deleted-items .btn-link:disabled { opacity: .5; cursor: wait; }
 

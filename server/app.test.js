@@ -177,6 +177,19 @@ test('admin creates a link for a new client', async () => {
   assert.ok(Math.abs(Date.parse(l.expiresAt) - (Date.now() + 30 * DAY)) < 60000);
 });
 
+test('items expose a stable creation date and advance their last-updated date on edits', async () => {
+  const a = await signIn(ADMIN);
+  let r = await a('/p/items', 'POST', { site: 'Kabras', title: 'Date test', info: '', stage: 'In progress', pct: 0 });
+  const created = item(r.body, 3);
+  assert.ok(created.createdAt);
+  assert.equal(created.createdAt, created.updatedAt);
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  r = await a('/p/items/3', 'PATCH', { info: 'Updated', stage: 'Testing', pct: 50 });
+  const updated = item(r.body, 3);
+  assert.equal(updated.createdAt, created.createdAt);
+  assert.ok(Date.parse(updated.updatedAt) > Date.parse(created.updatedAt));
+});
+
 test('the team can delete and restore an item without losing its history', async () => {
   const c = await signIn(link.code, link.token);
   const a = await signIn(ADMIN);
@@ -199,6 +212,19 @@ test('the team can delete and restore an item without losing its history', async
   assert.equal(r.body.deletedItems.some((it) => it.no === 2), false);
   assert.equal((await c('/p')).body.items.some((it) => it.no === 2), true);
   assert.equal((await a('/p/items/2/restore', 'POST')).status, 404);
+
+  await a('/p/items', 'POST', { site: 'Kabras', title: 'Expires soon', info: '', stage: 'In progress', pct: 0 });
+  await a('/p/items/3', 'DELETE');
+  db.prepare("UPDATE items SET deleted_at = strftime('%Y-%m-%dT%H:%M:%fZ','now', '-31 seconds') WHERE project_id = ? AND no = 3").run(pid);
+  r = await a('/p/items/3/restore', 'POST');
+  assert.equal(r.status, 404);
+  assert.equal(r.body.error, 'not_found');
+  r = await a('/p');
+  assert.equal(item(r.body, 3), undefined);
+  assert.equal(r.body.deletedItems.some((it) => it.no === 3), false);
+  assert.equal(db.prepare('SELECT title, deleted_at FROM items WHERE project_id = ? AND no = 3').get(pid).title, '');
+  assert.equal(db.prepare('SELECT COUNT(*) AS n FROM events WHERE item_id = (SELECT id FROM items WHERE project_id = ? AND no = 3)')
+    .get(pid).n, 0);
 });
 
 test('review flow: decide, undo, request changes, resubmit as version 2', async () => {
