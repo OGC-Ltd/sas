@@ -125,6 +125,10 @@ function chatFor(db, projectId, role, linkId) {
   const rows = db.prepare(`SELECT m.*, l.label AS link_label FROM messages m LEFT JOIN links l ON l.id = m.link_id
                            WHERE m.project_id = ? ${role === 'admin' ? '' : 'AND (m.link_id IS NULL OR m.link_id = ?)'} ORDER BY m.id`)
     .all(...(role === 'admin' ? [projectId] : [projectId, linkId]));
+  const clearThrough = role === 'admin'
+    ? Object.fromEntries(db.prepare('SELECT thread, through_message_id FROM chat_clears WHERE project_id = ?').all(projectId)
+      .map((r) => [r.thread, r.through_message_id]))
+    : {};
   const files = {};
   for (const f of db.prepare('SELECT * FROM message_files WHERE project_id = ? AND staged_by IS NULL ORDER BY id').all(projectId)) {
     (files[f.batch] ||= []).push(messageFileRow(f));
@@ -136,7 +140,7 @@ function chatFor(db, projectId, role, linkId) {
   const messages = rows.map((m) => {
     const row = { id: m.id, author: m.author, text: m.text, at: m.created_at, files: files[m.batch] || [] };
     if (role === 'admin') {
-      if (m.author === 'client' && m.id > (marks.get(`admin@${m.link_id}`) || 0)) {
+      if (m.author === 'client' && m.id > Math.max(marks.get(`admin@${m.link_id}`) || 0, clearThrough[String(m.link_id)] || 0)) {
         threadUnread[m.link_id] = (threadUnread[m.link_id] || 0) + 1;
         unread += 1;
       }
@@ -145,7 +149,7 @@ function chatFor(db, projectId, role, linkId) {
     if (m.author === 'team' && m.id > (marks.get(`link:${linkId}`) || 0)) unread += 1;
     return { ...row, broadcast: m.link_id === null };
   });
-  return role === 'admin' ? { messages, unread, threadUnread } : { messages, unread };
+  return role === 'admin' ? { messages, unread, threadUnread, clearThrough } : { messages, unread };
 }
 function messageFileRow(f) {
   return { ...fileRow(f), chat: true };
@@ -589,6 +593,41 @@ export function createApp(db, { webDist, filesDir = mkdtempSync(join(tmpdir(), '
     else for (const linkId of recipients(req)) add.run(req.projectId, linkId, 'team', body, batch);
     const take = db.prepare('UPDATE message_files SET batch = ?, staged_by = NULL WHERE id = ?');
     for (const id of attached) take.run(batch, id);
+  }));
+
+  // Clearing a conversation only hides its existing messages from the team's inbox.
+  // A thread clear also hides broadcasts in that conversation; a new message is shown
+  // after the saved boundary. Clients retain their complete history.
+  api.post('/chat/clear', only('admin'), handle((req) => {
+    const raw = req.body?.thread;
+    let thread;
+    let latest;
+    if (raw === 'all') {
+      thread = 'all';
+      latest = db.prepare('SELECT COALESCE(MAX(id), 0) AS id FROM messages WHERE project_id = ? AND link_id IS NULL')
+        .get(req.projectId).id;
+    } else {
+      const id = Number(raw);
+      if (!Number.isSafeInteger(id) || id < 1) throw new HttpError(400, 'invalid', 'Name a conversation');
+      if (!db.prepare("SELECT 1 FROM links WHERE id = ? AND project_id = ? AND role = 'client'").get(id, req.projectId)) {
+        throw new HttpError(404, 'not_found', 'Conversation not found');
+      }
+      thread = String(id);
+      latest = db.prepare('SELECT COALESCE(MAX(id), 0) AS id FROM messages WHERE project_id = ? AND (link_id = ? OR link_id IS NULL)')
+        .get(req.projectId, id).id;
+    }
+    db.prepare(`INSERT INTO chat_clears (project_id, thread, through_message_id) VALUES (?, ?, ?)
+                ON CONFLICT (project_id, thread) DO UPDATE SET through_message_id = MAX(through_message_id, excluded.through_message_id)`)
+      .run(req.projectId, thread, latest);
+  }));
+
+  api.delete('/chat/clear/:thread', only('admin'), handle((req) => {
+    const thread = req.params.thread === 'all' ? 'all' : String(Number(req.params.thread));
+    if (thread !== 'all' && (!Number.isSafeInteger(Number(thread)) || Number(thread) < 1)) {
+      throw new HttpError(400, 'invalid', 'Name a conversation');
+    }
+    const result = db.prepare('DELETE FROM chat_clears WHERE project_id = ? AND thread = ?').run(req.projectId, thread);
+    if (!result.changes) throw new HttpError(404, 'not_found', 'Cleared conversation not found');
   }));
 
   // Typing signals are not stored. A client's reach only the team; the team's reach

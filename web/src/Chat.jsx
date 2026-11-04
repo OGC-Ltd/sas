@@ -37,10 +37,12 @@ function conversations(chat, names) {
   const out = [];
   const threads = new Set(chat.messages.filter((m) => m.thread).map((m) => m.thread));
   for (const id of threads) {
-    const t = chat.messages.filter((m) => m.thread === id || m.thread === null);
+    const cutoff = chat.clearThrough?.[id] || 0;
+    const t = chat.messages.filter((m) => (m.thread === id || m.thread === null) && m.id > cutoff);
+    if (!t.length) continue;
     out.push({ key: String(id), thread: id, title: names.get(id) || t.find((m) => m.thread === id)?.threadLabel || 'Client', last: t.at(-1), unread: chat.threadUnread?.[id] || 0 });
   }
-  const all = chat.messages.filter((m) => m.thread === null);
+  const all = chat.messages.filter((m) => m.thread === null && m.id > (chat.clearThrough?.all || 0));
   if (all.length) out.push({ key: 'all', thread: 'all', title: 'Everyone', last: all.at(-1), unread: 0 });
   return out.sort((a, b) => (b.last?.at || '').localeCompare(a.last?.at || ''));
 }
@@ -128,7 +130,7 @@ export function ChatDock({ data, perspective, toast, lift = false }) {
             <Conversation chat={chat} sel={team ? parseSel(view) : null} team={team} links={data.links || []} active={active} names={names} toast={toast}
               onBack={team ? () => setView(INBOX) : null} onClose={close} onSelect={(sel) => setView(keyOf(sel))} />
           ) : (
-            <Inbox list={list} onOpen={setView} onNew={() => setView('')} onClose={close} />
+            <Inbox list={list} onOpen={setView} onNew={() => setView('')} onClose={close} toast={toast} />
           )}
         </section>
       )}
@@ -156,14 +158,50 @@ function Head({ title, sub, onBack, onClose, onNew, children }) {
 }
 
 // The team's inbox.
-function Inbox({ list, onOpen, onNew, onClose }) {
+function Inbox({ list, onOpen, onNew, onClose, toast }) {
   const [q, setQ] = useState('');
+  const [undoItems, setUndoItems] = useState([]);
+  const timers = useRef(new Map());
+  const clear = useAction({ onError: (e) => toast(e.message) });
+  const restore = useAction({ onError: (e) => toast(e.message) });
+  useEffect(() => () => {
+    for (const timer of timers.current.values()) clearTimeout(timer);
+  }, []);
+  const removeUndo = (key) => {
+    clearTimeout(timers.current.get(key));
+    timers.current.delete(key);
+    setUndoItems((items) => items.filter((item) => item.key !== key));
+  };
+  const clearThread = (conversation) => {
+    clear.mutate({ path: '/chat/clear', body: { thread: conversation.key } }, {
+      onSuccess: () => {
+        setUndoItems((items) => [...items.filter((item) => item.key !== conversation.key), conversation]);
+        clearTimeout(timers.current.get(conversation.key));
+        timers.current.set(conversation.key, setTimeout(() => removeUndo(conversation.key), 10000));
+      }
+    });
+  };
+  const undoThread = (conversation) => {
+    restore.mutate({ path: `/chat/clear/${encodeURIComponent(conversation.key)}`, method: 'DELETE' }, {
+      onSuccess: () => removeUndo(conversation.key)
+    });
+  };
   const needle = q.trim().toLowerCase();
   const shown = needle ? list.filter((c) => `${c.title} ${c.last?.text || ''}`.toLowerCase().includes(needle)) : list;
   const now = Date.now();
   return (
     <>
       <Head title="Messages" sub="Your conversations with clients" onClose={onClose} onNew={onNew} />
+      {undoItems.length > 0 && (
+        <div className="ch-undo-list" aria-live="polite">
+          {undoItems.map((item) => (
+            <div className="ch-undo" key={item.key}>
+              <span>{item.title} removed from inbox</span>
+              <button type="button" className="btn-link" onClick={() => undoThread(item)} disabled={restore.isPending}>Undo</button>
+            </div>
+          ))}
+        </div>
+      )}
       {list.length > 5 && (
         <div className="ch-tools">
           <label className="ch-search">
@@ -186,17 +224,21 @@ function Inbox({ list, onOpen, onNew, onClose }) {
           <ul className="ch-list">
             {shown.map((c) => (
               <li key={c.key}>
-                <button type="button" className={`ch-row${c.unread ? ' is-unread' : ''}`} onClick={() => onOpen(c.key)}>
-                  <span className={`avatar ${c.thread === 'all' ? 'av-team' : 'av-client'}`} aria-hidden="true">{c.thread === 'all' ? 'All' : initialsOf(c.title)}</span>
-                  <span className="ch-row-text">
-                    <span className="ch-row-top">
-                      <span className="ch-row-title">{c.title}</span>
-                      {c.last && <span className="ch-row-time">{when(c.last.at, now)}</span>}
+                <div className="ch-row-wrap">
+                  <button type="button" className={`ch-row${c.unread ? ' is-unread' : ''}`} onClick={() => onOpen(c.key)}>
+                    <span className={`avatar ${c.thread === 'all' ? 'av-team' : 'av-client'}`} aria-hidden="true">{c.thread === 'all' ? 'All' : initialsOf(c.title)}</span>
+                    <span className="ch-row-text">
+                      <span className="ch-row-top">
+                        <span className="ch-row-title">{c.title}</span>
+                        {c.last && <span className="ch-row-time">{when(c.last.at, now)}</span>}
+                      </span>
+                      <span className="ch-row-last">{preview(c.last)}</span>
                     </span>
-                    <span className="ch-row-last">{preview(c.last)}</span>
-                  </span>
-                  {c.unread > 0 && <span className="unread" data-digits={Math.min(String(c.unread).length, 3)} aria-label={`${c.unread} unread`}>{c.unread > 99 ? '99+' : c.unread}</span>}
-                </button>
+                    {c.unread > 0 && <span className="unread" data-digits={Math.min(String(c.unread).length, 3)} aria-label={`${c.unread} unread`}>{c.unread > 99 ? '99+' : c.unread}</span>}
+                  </button>
+                  <button type="button" className="ch-delete" onClick={() => clearThread(c)} disabled={clear.isPending}
+                    aria-label={`Delete ${c.title} conversation`} title="Delete conversation">{Icon.trash(16)}</button>
+                </div>
               </li>
             ))}
           </ul>
@@ -335,17 +377,20 @@ function Conversation({ chat, sel, team, links, active, names, toast, onBack, on
   }, [chat.messages]);
   const msgs = useMemo(() => {
     if (!team) return chat.messages;
-    if (sel !== 'all' && !ids.length) return [];
+    if (sel === 'all') return chat.messages.filter((m) => m.thread === null && m.id > (chat.clearThrough?.all || 0));
+    if (!ids.length) return [];
     const seen = new Set();
     return chat.messages.filter((m) => {
-      if (sel === 'all' ? m.thread !== null : !(m.thread === null || ids.includes(m.thread))) return false;
+      if (m.thread === null) {
+        if (!ids.some((id) => m.id > (chat.clearThrough?.[id] || 0))) return false;
+      } else if (!ids.includes(m.thread) || m.id <= (chat.clearThrough?.[m.thread] || 0)) return false;
       if (m.author === 'team') {
         if (seen.has(m.batch)) return false;
         seen.add(m.batch);
       }
       return true;
     });
-  }, [chat.messages, team, selKey]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [chat.messages, chat.clearThrough, team, selKey]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const partner = single ? links.find((l) => l.id === single) : null;
   const typing = team

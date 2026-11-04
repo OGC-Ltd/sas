@@ -148,6 +148,16 @@ CREATE TABLE IF NOT EXISTS message_reads (
   last_message_id INTEGER NOT NULL DEFAULT 0,
   PRIMARY KEY (project_id, viewer)
 );
+
+-- A team inbox clear hides a thread only from the team, through the message id
+-- present when it was cleared. Later messages start a fresh inbox view; undo removes
+-- the marker and restores the full history. Client conversations are not changed.
+CREATE TABLE IF NOT EXISTS chat_clears (
+  project_id INTEGER NOT NULL REFERENCES projects(id),
+  thread TEXT NOT NULL,
+  through_message_id INTEGER NOT NULL,
+  PRIMARY KEY (project_id, thread)
+);
 `;
 
 export const DAY = 24 * 60 * 60 * 1000;

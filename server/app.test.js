@@ -185,6 +185,37 @@ test('clients never see each other’s messages; the team sees both and can repl
   assert.deepEqual(all.map((m) => m.threadLabel), ['Client A', 'Client B', 'Client A', null]);
 });
 
+test('the team can clear an inbox thread and undo it without deleting client history', async () => {
+  const a = createClientLink(db, pid, { label: 'Clear A' });
+  const b = createClientLink(db, pid, { label: 'Clear B' });
+  const ca = await signIn(a.code, a.token);
+  const cb = await signIn(b.code, b.token);
+  const team = await signIn(ADMIN);
+  await ca('/p/chat/messages', 'POST', { text: 'Old A message' });
+  await cb('/p/chat/messages', 'POST', { text: 'Old B message' });
+  await team('/p/chat/messages', 'POST', { text: 'Old broadcast', to: 'all' });
+
+  assert.equal((await ca('/p/chat/clear', 'POST', { thread: a.id })).status, 403);
+  let r = await team('/p/chat/clear', 'POST', { thread: a.id });
+  assert.equal(r.status, 200);
+  const cutoff = r.body.chat.clearThrough[a.id];
+  assert.ok(cutoff > 0);
+  assert.equal(r.body.chat.clearThrough[b.id], undefined);
+  assert.equal(r.body.chat.messages.some((m) => m.text === 'Old A message'), true);
+  assert.equal((await ca('/p')).body.chat.messages.some((m) => m.text === 'Old A message'), true);
+
+  await ca('/p/chat/messages', 'POST', { text: 'New A message' });
+  r = await team('/p');
+  assert.equal(r.body.chat.clearThrough[a.id], cutoff);
+  assert.equal(r.body.chat.messages.some((m) => m.text === 'New A message'), true);
+
+  r = await team(`/p/chat/clear/${a.id}`, 'DELETE');
+  assert.equal(r.status, 200);
+  assert.equal(r.body.chat.clearThrough[a.id], undefined);
+  assert.equal(r.body.chat.messages.some((m) => m.text === 'Old A message'), true);
+  assert.equal((await team('/p/chat/clear/all', 'DELETE')).status, 404);
+});
+
 test('unread: messages until the conversation is read; decisions until the item is opened', async () => {
   const a = createClientLink(db, pid, { label: 'Unread A' });
   db.prepare("INSERT INTO items (project_id, no, site, title, status, version) VALUES (?, 51, 'Kabras', 'Unread test', 'awaiting', 1)").run(pid);
