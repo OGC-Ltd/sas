@@ -32,6 +32,8 @@ Work items across sites, reviewed one version at a time. The project team posts 
 | Presence | sees each client as Online, Away or “Last active …” | sees whether the team is online |
 | Access | issues, extends, revokes and reactivates client links | stays signed in until they log out, or until their link is revoked or expires |
 
+The team can remove a conversation from its inbox and undo it; this does not delete messages from client histories. On the first production start with this release, existing team inbox conversations are hidden once, with a Restore option.
+
 Changes, replies and typing indicators reach every open page over server-sent events, with no refresh. Desktop and phone have separate layouts.
 
 **Stack:** Node.js 22 (Express, built-in `node:sqlite`), React 18, TanStack Query and Vite. The database is a single SQLite file, so there is no database server to run.

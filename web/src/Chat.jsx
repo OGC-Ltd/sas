@@ -130,7 +130,7 @@ export function ChatDock({ data, perspective, toast, lift = false }) {
             <Conversation chat={chat} sel={team ? parseSel(view) : null} team={team} links={data.links || []} active={active} names={names} toast={toast}
               onBack={team ? () => setView(INBOX) : null} onClose={close} onSelect={(sel) => setView(keyOf(sel))} />
           ) : (
-            <Inbox list={list} onOpen={setView} onNew={() => setView('')} onClose={close} toast={toast} />
+            <Inbox list={list} chat={chat} onOpen={setView} onNew={() => setView('')} onClose={close} toast={toast} />
           )}
         </section>
       )}
@@ -158,12 +158,13 @@ function Head({ title, sub, onBack, onClose, onNew, children }) {
 }
 
 // The team's inbox.
-function Inbox({ list, onOpen, onNew, onClose, toast }) {
+function Inbox({ list, chat, onOpen, onNew, onClose, toast }) {
   const [q, setQ] = useState('');
   const [undoItems, setUndoItems] = useState([]);
   const timers = useRef(new Map());
   const clear = useAction({ onError: (e) => toast(e.message) });
   const restore = useAction({ onError: (e) => toast(e.message) });
+  const restoreReset = useAction({ onError: (e) => toast(e.message) });
   useEffect(() => () => {
     for (const timer of timers.current.values()) clearTimeout(timer);
   }, []);
@@ -200,6 +201,15 @@ function Inbox({ list, onOpen, onNew, onClose, toast }) {
               <button type="button" className="btn-link" onClick={() => undoThread(item)} disabled={restore.isPending}>Undo</button>
             </div>
           ))}
+        </div>
+      )}
+      {chat.resetAvailable && (
+        <div className="ch-undo-list" aria-live="polite">
+          <div className="ch-undo">
+            <span>Previous inbox conversations are hidden; client histories are unchanged.</span>
+            <button type="button" className="btn-link" onClick={() => restoreReset.mutate({ path: '/chat/reset', method: 'DELETE' })}
+              disabled={restoreReset.isPending}>Restore</button>
+          </div>
         </div>
       )}
       {list.length > 5 && (

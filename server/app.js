@@ -125,10 +125,14 @@ function chatFor(db, projectId, role, linkId) {
   const rows = db.prepare(`SELECT m.*, l.label AS link_label FROM messages m LEFT JOIN links l ON l.id = m.link_id
                            WHERE m.project_id = ? ${role === 'admin' ? '' : 'AND (m.link_id IS NULL OR m.link_id = ?)'} ORDER BY m.id`)
     .all(...(role === 'admin' ? [projectId] : [projectId, linkId]));
-  const clearThrough = role === 'admin'
-    ? Object.fromEntries(db.prepare('SELECT thread, through_message_id FROM chat_clears WHERE project_id = ?').all(projectId)
-      .map((r) => [r.thread, r.through_message_id]))
-    : {};
+  const clearThrough = {};
+  if (role === 'admin') {
+    for (const row of db.prepare(`SELECT thread, through_message_id FROM chat_clears WHERE project_id = ?
+                                  UNION ALL
+                                  SELECT thread, through_message_id FROM chat_inbox_reset_threads WHERE project_id = ?`).all(projectId, projectId)) {
+      clearThrough[row.thread] = Math.max(clearThrough[row.thread] || 0, row.through_message_id);
+    }
+  }
   const files = {};
   for (const f of db.prepare('SELECT * FROM message_files WHERE project_id = ? AND staged_by IS NULL ORDER BY id').all(projectId)) {
     (files[f.batch] ||= []).push(messageFileRow(f));
@@ -149,7 +153,9 @@ function chatFor(db, projectId, role, linkId) {
     if (m.author === 'team' && m.id > (marks.get(`link:${linkId}`) || 0)) unread += 1;
     return { ...row, broadcast: m.link_id === null };
   });
-  return role === 'admin' ? { messages, unread, threadUnread, clearThrough } : { messages, unread };
+  if (role !== 'admin') return { messages, unread };
+  const resetAvailable = !!db.prepare('SELECT 1 FROM chat_inbox_reset_threads WHERE project_id = ? LIMIT 1').get(projectId);
+  return { messages, unread, threadUnread, clearThrough, resetAvailable };
 }
 function messageFileRow(f) {
   return { ...fileRow(f), chat: true };
@@ -628,6 +634,11 @@ export function createApp(db, { webDist, filesDir = mkdtempSync(join(tmpdir(), '
     }
     const result = db.prepare('DELETE FROM chat_clears WHERE project_id = ? AND thread = ?').run(req.projectId, thread);
     if (!result.changes) throw new HttpError(404, 'not_found', 'Cleared conversation not found');
+  }));
+
+  api.delete('/chat/reset', only('admin'), handle((req) => {
+    const result = db.prepare('DELETE FROM chat_inbox_reset_threads WHERE project_id = ?').run(req.projectId);
+    if (!result.changes) throw new HttpError(404, 'not_found', 'There is no inbox reset to undo');
   }));
 
   // Typing signals are not stored. A client's reach only the team; the team's reach

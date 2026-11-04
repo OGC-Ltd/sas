@@ -1,5 +1,8 @@
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { openDb, createClientLink, DAY } from './db.js';
 import { createApp } from './app.js';
 
@@ -18,6 +21,51 @@ before(async () => {
   url = `http://127.0.0.1:${server.address().port}`;
 });
 after(() => { server.closeAllConnections(); server.close(); });
+
+test('production startup resets the team inbox once while retaining client messages', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'pm-inbox-reset-'));
+  const file = join(dir, 'project.db');
+  const previousEnv = process.env.NODE_ENV;
+  let localDb;
+  try {
+    process.env.NODE_ENV = 'test';
+    localDb = openDb(file);
+    const { lastInsertRowid: projectId } = localDb.prepare("INSERT INTO projects (title) VALUES ('Reset test')").run();
+    const client = createClientLink(localDb, projectId, { label: 'Reset client' });
+    const batch = 'reset-test';
+    localDb.prepare("INSERT INTO messages (project_id, link_id, author, text, batch) VALUES (?, ?, 'client', 'Old thread message', ?)")
+      .run(projectId, client.id, batch);
+    localDb.prepare("INSERT INTO messages (project_id, link_id, author, text, batch) VALUES (?, NULL, 'team', 'Old broadcast', ?)")
+      .run(projectId, `${batch}-all`);
+    const through = localDb.prepare('SELECT MAX(id) AS id FROM messages WHERE project_id = ?').get(projectId).id;
+    localDb.close();
+    localDb = null;
+
+    process.env.NODE_ENV = 'production';
+    localDb = openDb(file);
+    assert.deepEqual(localDb.prepare('SELECT thread, through_message_id FROM chat_inbox_reset_threads WHERE project_id = ? ORDER BY thread')
+      .all(projectId).map((row) => [row.thread, row.through_message_id]), [
+      [String(client.id), through],
+      ['all', through]
+    ]);
+    assert.equal(localDb.prepare('SELECT COUNT(*) AS n FROM messages WHERE project_id = ?').get(projectId).n, 2);
+
+    localDb.prepare("INSERT INTO messages (project_id, link_id, author, text, batch) VALUES (?, ?, 'client', 'New message', 'new')")
+      .run(projectId, client.id);
+    const later = localDb.prepare('SELECT MAX(id) AS id FROM messages WHERE project_id = ?').get(projectId).id;
+    localDb.close();
+    localDb = null;
+    localDb = openDb(file);
+    assert.equal(localDb.prepare('SELECT through_message_id FROM chat_inbox_reset_threads WHERE project_id = ? AND thread = ?')
+      .get(projectId, String(client.id)).through_message_id, through);
+    assert.ok(later > through);
+  } finally {
+    localDb?.close();
+    if (previousEnv === undefined) delete process.env.NODE_ENV;
+    else process.env.NODE_ENV = previousEnv;
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
 
 // One browser: keeps the session cookie between calls.
 function browser() {
@@ -214,6 +262,13 @@ test('the team can clear an inbox thread and undo it without deleting client his
   assert.equal(r.body.chat.clearThrough[a.id], undefined);
   assert.equal(r.body.chat.messages.some((m) => m.text === 'Old A message'), true);
   assert.equal((await team('/p/chat/clear/all', 'DELETE')).status, 404);
+
+  db.prepare('INSERT INTO chat_inbox_reset_threads (project_id, thread, through_message_id) VALUES (?, ?, ?)')
+    .run(pid, String(b.id), 1);
+  assert.equal((await team('/p')).body.chat.resetAvailable, true);
+  r = await team('/p/chat/reset', 'DELETE');
+  assert.equal(r.status, 200);
+  assert.equal(r.body.chat.resetAvailable, false);
 });
 
 test('unread: messages until the conversation is read; decisions until the item is opened', async () => {

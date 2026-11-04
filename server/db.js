@@ -158,6 +158,18 @@ CREATE TABLE IF NOT EXISTS chat_clears (
   through_message_id INTEGER NOT NULL,
   PRIMARY KEY (project_id, thread)
 );
+
+-- One-time production inbox reset. Kept separately from manual clears so the team
+-- can restore pre-deploy conversations without undoing later inbox choices.
+CREATE TABLE IF NOT EXISTS chat_inbox_reset_threads (
+  project_id INTEGER NOT NULL REFERENCES projects(id),
+  thread TEXT NOT NULL,
+  through_message_id INTEGER NOT NULL,
+  PRIMARY KEY (project_id, thread)
+);
+CREATE TABLE IF NOT EXISTS chat_inbox_reset_migrations (
+  name TEXT PRIMARY KEY
+);
 `;
 
 export const DAY = 24 * 60 * 60 * 1000;
@@ -173,6 +185,25 @@ export function linkStatus(l, now = Date.now()) {
   if (!l.active) return 'revoked';
   if (l.expires_at && Date.parse(l.expires_at) <= now) return 'expired';
   return 'active';
+}
+
+function resetProductionChatInbox(db) {
+  tx(db, () => {
+    const name = 'fresh-team-inbox-v1';
+    if (db.prepare('SELECT 1 FROM chat_inbox_reset_migrations WHERE name = ?').get(name)) return;
+    const save = db.prepare('INSERT INTO chat_inbox_reset_threads (project_id, thread, through_message_id) VALUES (?, ?, ?)');
+    for (const project of db.prepare('SELECT id FROM projects').all()) {
+      for (const row of db.prepare('SELECT link_id FROM messages WHERE project_id = ? AND link_id IS NOT NULL GROUP BY link_id').all(project.id)) {
+        const latest = db.prepare('SELECT COALESCE(MAX(id), 0) AS id FROM messages WHERE project_id = ? AND (link_id = ? OR link_id IS NULL)')
+          .get(project.id, row.link_id).id;
+        if (latest) save.run(project.id, String(row.link_id), latest);
+      }
+      const latestBroadcast = db.prepare('SELECT COALESCE(MAX(id), 0) AS id FROM messages WHERE project_id = ? AND link_id IS NULL')
+        .get(project.id).id;
+      if (latestBroadcast) save.run(project.id, 'all', latestBroadcast);
+    }
+    db.prepare('INSERT INTO chat_inbox_reset_migrations (name) VALUES (?)').run(name);
+  });
 }
 
 // Adds the client-access columns to a database created before they existed,
@@ -205,6 +236,8 @@ function migrate(db) {
   if (!readCols.has('last_feedback_id')) db.exec('ALTER TABLE reads ADD COLUMN last_feedback_id INTEGER NOT NULL DEFAULT 0');
 
   moveCommentsToMessages(db);
+
+  if (process.env.NODE_ENV === 'production') resetProductionChatInbox(db);
 
   const old = db.prepare("SELECT id FROM links WHERE role = 'client' AND code IS NULL").all();
   const fill = db.prepare("UPDATE links SET code = ?, expires_at = ?, label = CASE WHEN label = '' THEN 'Client' ELSE label END WHERE id = ?");
