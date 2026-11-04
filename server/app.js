@@ -165,10 +165,10 @@ export const viewerOf = (role, linkId) => (role === 'admin' ? 'admin' : `link:${
 
 export function snapshot(db, projectId, role, linkId = null) {
   const project = db.prepare('SELECT id, title, update_label, source_note FROM projects WHERE id = ?').get(projectId);
-  const items = db.prepare('SELECT * FROM items WHERE project_id = ? ORDER BY no').all(projectId);
+  const items = db.prepare('SELECT * FROM items WHERE project_id = ? AND deleted_at IS NULL ORDER BY no').all(projectId);
   const events = db.prepare(`SELECT e.*, i.no, l.label AS link_label FROM events e
                              JOIN items i ON i.id = e.item_id LEFT JOIN links l ON l.id = e.link_id
-                             WHERE i.project_id = ? ORDER BY e.id`).all(projectId);
+                             WHERE i.project_id = ? AND i.deleted_at IS NULL ORDER BY e.id`).all(projectId);
   // Read marks on items, one per viewer and item: decisions and feedback.
   const viewer = viewerOf(role, linkId);
   const marks = db.prepare('SELECT item_id, last_event_id, last_feedback_id FROM reads WHERE viewer = ?').all(viewer);
@@ -179,7 +179,7 @@ export function snapshot(db, projectId, role, linkId = null) {
   const files = {};
   const feedbackFiles = {};
   for (const f of db.prepare(`SELECT f.* FROM files f JOIN items i ON i.id = f.item_id
-                              WHERE i.project_id = ? ORDER BY f.id`).all(projectId)) {
+                              WHERE i.project_id = ? AND i.deleted_at IS NULL ORDER BY f.id`).all(projectId)) {
     if (f.feedback_id) (feedbackFiles[f.feedback_id] ||= []).push(fileRow(f));
     else (files[f.item_id] ||= []).push(fileRow(f));
   }
@@ -199,7 +199,7 @@ export function snapshot(db, projectId, role, linkId = null) {
   const feedback = {};
   const fbRows = db.prepare(`SELECT fb.*, i.no, l.label AS link_label FROM feedback fb
                              JOIN items i ON i.id = fb.item_id LEFT JOIN links l ON l.id = fb.link_id
-                             WHERE i.project_id = ? ${role === 'admin' ? '' : 'AND fb.link_id = ?'} ORDER BY fb.id`)
+                             WHERE i.project_id = ? AND i.deleted_at IS NULL ${role === 'admin' ? '' : 'AND fb.link_id = ?'} ORDER BY fb.id`)
     .all(...(role === 'admin' ? [projectId] : [projectId, linkId]));
   for (const fb of fbRows) {
     const row = { id: fb.id, version: fb.version, text: fb.text, links: JSON.parse(fb.links), at: fb.created_at, files: feedbackFiles[fb.id] || [] };
@@ -223,6 +223,8 @@ export function snapshot(db, projectId, role, linkId = null) {
   if (role === 'admin') {
     out.links = db.prepare("SELECT * FROM links WHERE project_id = ? AND role = 'client' ORDER BY id DESC")
       .all(projectId).map(linkRow);
+    out.deletedItems = db.prepare('SELECT no, title, site, deleted_at AS deletedAt FROM items WHERE project_id = ? AND deleted_at IS NOT NULL ORDER BY deleted_at DESC')
+      .all(projectId);
   }
   return out;
 }
@@ -518,7 +520,7 @@ export function createApp(db, { webDist, filesDir = mkdtempSync(join(tmpdir(), '
 
   const findItem = (req) => {
     const no = Number(req.params.no);
-    const it = Number.isInteger(no) && db.prepare('SELECT * FROM items WHERE project_id = ? AND no = ?').get(req.projectId, no);
+    const it = Number.isInteger(no) && db.prepare('SELECT * FROM items WHERE project_id = ? AND no = ? AND deleted_at IS NULL').get(req.projectId, no);
     if (!it) throw new HttpError(404, 'not_found', 'Item not found');
     return it;
   };
@@ -719,6 +721,19 @@ export function createApp(db, { webDist, filesDir = mkdtempSync(join(tmpdir(), '
     );
   }));
 
+  api.delete('/items/:no', only('admin'), handle((req) => {
+    const it = findItem(req);
+    db.prepare("UPDATE items SET deleted_at = strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id = ?").run(it.id);
+  }));
+
+  api.post('/items/:no/restore', only('admin'), handle((req) => {
+    const no = Number(req.params.no);
+    const it = Number.isInteger(no) && db.prepare('SELECT id FROM items WHERE project_id = ? AND no = ? AND deleted_at IS NOT NULL')
+      .get(req.projectId, no);
+    if (!it) throw new HttpError(404, 'not_found', 'Deleted item not found');
+    db.prepare('UPDATE items SET deleted_at = NULL WHERE id = ?').run(it.id);
+  }));
+
   const fields = (b) => ({ info: text(b.info, 'Update', { required: false }), stage: stage(b.stage), pct: pct(b.pct) });
 
   // Plain saves are for drafts and items the client is still reviewing.
@@ -887,7 +902,7 @@ export function createApp(db, { webDist, filesDir = mkdtempSync(join(tmpdir(), '
   const findFile = (req) => {
     const id = Number(req.params.id);
     const f = Number.isInteger(id) && db.prepare(`SELECT f.*, i.no FROM files f JOIN items i ON i.id = f.item_id
-                                                  WHERE f.id = ? AND i.project_id = ?`).get(id, req.projectId);
+                                                  WHERE f.id = ? AND i.project_id = ? AND i.deleted_at IS NULL`).get(id, req.projectId);
     if (!f) throw new HttpError(404, 'not_found', 'File not found');
     if (f.feedback_id && req.role === 'client') {
       const owner = db.prepare('SELECT link_id FROM feedback WHERE id = ?').get(f.feedback_id)?.link_id;

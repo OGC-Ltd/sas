@@ -177,6 +177,30 @@ test('admin creates a link for a new client', async () => {
   assert.ok(Math.abs(Date.parse(l.expiresAt) - (Date.now() + 30 * DAY)) < 60000);
 });
 
+test('the team can delete and restore an item without losing its history', async () => {
+  const c = await signIn(link.code, link.token);
+  const a = await signIn(ADMIN);
+  const historyBefore = db.prepare('SELECT COUNT(*) AS n FROM events WHERE item_id = (SELECT id FROM items WHERE project_id = ? AND no = 2)')
+    .get(pid).n;
+
+  assert.equal((await c('/p/items/2', 'DELETE')).status, 403);
+  let r = await a('/p/items/2', 'DELETE');
+  assert.equal(r.status, 200);
+  assert.equal(item(r.body, 2), undefined);
+  assert.equal(r.body.deletedItems.some((it) => it.no === 2), true);
+  assert.equal(item((await c('/p')).body, 2), undefined);
+  assert.equal((await c('/p/items/2/read', 'POST')).status, 404);
+  assert.equal(db.prepare('SELECT COUNT(*) AS n FROM events WHERE item_id = (SELECT id FROM items WHERE project_id = ? AND no = 2)')
+    .get(pid).n, historyBefore);
+
+  r = await a('/p/items/2/restore', 'POST');
+  assert.equal(r.status, 200);
+  assert.equal(item(r.body, 2).title, 'Cameras');
+  assert.equal(r.body.deletedItems.some((it) => it.no === 2), false);
+  assert.equal((await c('/p')).body.items.some((it) => it.no === 2), true);
+  assert.equal((await a('/p/items/2/restore', 'POST')).status, 404);
+});
+
 test('review flow: decide, undo, request changes, resubmit as version 2', async () => {
   const c = await signIn(link.code, link.token);
   const a = await signIn(ADMIN);

@@ -37,6 +37,16 @@ export default function Admin({ data }) {
     .filter((g) => g.shown.length > 0);
   const item = items.find((i) => i.no === sel) || items[0];
   const pick = (no) => { setSel(no); setPanel(true); };
+  const removeItem = (removed) => act.mutate({ path: `/items/${removed.no}`, method: 'DELETE' }, {
+    onSuccess: () => {
+      setSel(items.find((i) => i.no !== removed.no)?.no);
+      setPanel(false);
+      toast(`Item ${removed.no} deleted`);
+    }
+  });
+  const restoreItem = (restored) => act.mutate({ path: `/items/${restored.no}/restore` }, {
+    onSuccess: () => toast(`Item ${restored.no} restored`)
+  });
 
   return (
     <div className="page">
@@ -68,6 +78,20 @@ export default function Admin({ data }) {
           awaitNote={`${approved} approved · ${plural(changes, 'change')} requested${rejected ? ` · ${rejected} rejected` : ''}`}
           filter={filter}
         />
+
+        {data.deletedItems?.length > 0 && (
+          <section className="deleted-items" aria-label="Deleted items">
+            <p>Deleted items are hidden from clients. Restore one to bring it back.</p>
+            <ul>
+              {data.deletedItems.map((deleted) => (
+                <li key={deleted.no}>
+                  <span>Item {deleted.no}: {deleted.title} · {deleted.site}</span>
+                  <button type="button" className="btn-link" disabled={act.isPending} onClick={() => restoreItem(deleted)}>Undo delete</button>
+                </li>
+              ))}
+            </ul>
+          </section>
+        )}
 
         <div className="tabbar">
           <div className="tabs" role="tablist" aria-label="Filter by review status">
@@ -110,7 +134,7 @@ export default function Admin({ data }) {
           </section>
 
           {/* Re-keyed on status and version so a client decision arriving mid-edit resets the form to what is now true. */}
-          {item && <Editor links={data.links} key={`${item.no}:${item.status}:${item.version}`} item={item} act={act} toast={toast} stages={data.stages} open={panel} onClose={() => setPanel(false)} />}
+          {item && <Editor links={data.links} key={`${item.no}:${item.status}:${item.version}`} item={item} act={act} toast={toast} stages={data.stages} open={panel} onDelete={removeItem} onClose={() => setPanel(false)} />}
         </div>
       </main>
       <Footer />
@@ -129,7 +153,7 @@ const HINTS = {
   rejected: (v) => `The client rejected version ${v}. Rework it and resubmit as version ${v + 1}; the rejection stays in history.`
 };
 
-function Editor({ item, links, act, toast, stages, open, onClose }) {
+function Editor({ item, links, act, toast, stages, open, onDelete, onClose }) {
   const [info, setInfo] = useState(item.info);
   const [stage, setStage] = useState(item.stage);
   const [pct, setPct] = useState(item.pct);
@@ -159,6 +183,9 @@ function Editor({ item, links, act, toast, stages, open, onClose }) {
         </div>
         <h2>{item.title}</h2>
         <Chip status={item.status} map={CHIP_ADMIN} />
+        <button type="button" className="btn btn-danger btn-s review-delete" onClick={() => onDelete(item)} disabled={act.isPending}>
+          Delete item
+        </button>
       </header>
 
       <div className="review-scroll">

@@ -40,6 +40,7 @@ CREATE TABLE IF NOT EXISTS items (
   version INTEGER NOT NULL DEFAULT 0,
   submitted_at TEXT,
   change_note TEXT NOT NULL DEFAULT '',
+  deleted_at TEXT,
   updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
   UNIQUE (project_id, no)
 );
@@ -212,6 +213,8 @@ function migrate(db) {
   // projects.team_seen_at: when the last team page closed, for the client's "Last active".
   const projectCols = new Set(db.prepare('PRAGMA table_info(projects)').all().map((c) => c.name));
   if (!projectCols.has('team_seen_at')) db.exec('ALTER TABLE projects ADD COLUMN team_seen_at TEXT');
+  const itemCols = new Set(db.prepare('PRAGMA table_info(items)').all().map((c) => c.name));
+  if (!itemCols.has('deleted_at')) db.exec('ALTER TABLE items ADD COLUMN deleted_at TEXT');
   const cols = new Set(db.prepare('PRAGMA table_info(links)').all().map((c) => c.name));
   for (const [name, type] of [['label', "TEXT NOT NULL DEFAULT ''"], ['code', 'TEXT'], ['expires_at', 'TEXT'], ['last_used_at', 'TEXT']]) {
     if (!cols.has(name)) db.exec(`ALTER TABLE links ADD COLUMN ${name} ${type}`);

@@ -36,6 +36,8 @@ The team can remove a conversation from its inbox and undo it; this does not del
 
 Changes, replies and typing indicators reach every open page over server-sent events, with no refresh. Desktop and phone have separate layouts.
 
+The team can delete an item from the editor. Deleted items are hidden from clients and can be restored from the team page; their review history and files are retained.
+
 **Stack:** Node.js 22 (Express, built-in `node:sqlite`), React 18, TanStack Query and Vite. The database is a single SQLite file, so there is no database server to run.
 
 ## Run it locally
