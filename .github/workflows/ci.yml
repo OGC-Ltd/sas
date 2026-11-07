@@ -85,17 +85,10 @@ jobs:
           KNOWN_HOSTS: ${{ secrets.DEPLOY_KNOWN_HOSTS }}
         run: |
           install -m 700 -d ~/.ssh
-          printf '%s
-' "$DEPLOY_KEY" > ~/.ssh/deploy && chmod 600 ~/.ssh/deploy
-          if [ -n "$KNOWN_HOSTS" ]; then printf '%s
-' "$KNOWN_HOSTS" > ~/.ssh/known_hosts
+          printf '%s\n' "$DEPLOY_KEY" > ~/.ssh/deploy && chmod 600 ~/.ssh/deploy
+          if [ -n "$KNOWN_HOSTS" ]; then printf '%s\n' "$KNOWN_HOSTS" > ~/.ssh/known_hosts
           else ssh-keyscan -t ed25519 "$DEPLOY_HOST" > ~/.ssh/known_hosts; fi
-          printf 'Host target
-  HostName %s
-  User %s
-  IdentityFile ~/.ssh/deploy
-  IdentitiesOnly yes
-' "$DEPLOY_HOST" "$DEPLOY_USER" > ~/.ssh/config
+          printf 'Host target\n  HostName %s\n  User %s\n  IdentityFile ~/.ssh/deploy\n  IdentitiesOnly yes\n' "$DEPLOY_HOST" "$DEPLOY_USER" > ~/.ssh/config
       - name: Copy compose files
         run: |
           ssh target 'mkdir -p sas project-manager/sites'
