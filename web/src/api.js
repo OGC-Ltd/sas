@@ -39,6 +39,10 @@ export function useSession() {
   return useQuery({ queryKey: sessionKey, queryFn: () => call('/auth/session'), staleTime: Infinity, retry: 1 });
 }
 
+// Emails a client their link and code (the server sends it through Mailtrap).
+export const emailLink = (id, to) => call(`/p/links/${id}/email`, { method: 'POST', body: { to } });
+// Resets the team's sign-in code; the server emails the new one before switching.
+export const resetTeamCode = (email) => call('/p/admin/code', { method: 'POST', body: { email } });
 export const login = (code, token) => call('/auth/login', { method: 'POST', body: { code, token } });
 
 export function useLogout() {

@@ -3,6 +3,7 @@ import { existsSync, mkdirSync, mkdtempSync, unlinkSync, writeFileSync } from 'n
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
+import { mailReady, sendMail, accessEmail, adminCodeEmail, MailError } from './mail.js';
 import { tx, createClientLink, newCode, normaliseCode, linkStatus, adminDigits, DAY, DEFAULT_DAYS, projectLines } from './db.js';
 
 // The shipment stages SAS Logistics reports on, in order. Fixed: SAS picks one per
@@ -265,6 +266,8 @@ export function snapshot(db, projectId, role, linkId = null) {
     chat: chatFor(db, projectId, role, linkId)
   };
   if (role === 'admin') {
+    out.mail = mailReady();
+    out.adminEmail = db.prepare('SELECT admin_email FROM projects WHERE id = ?').get(projectId)?.admin_email || '';
     out.lines = lines.map((l) => ({ id: l.id, name: l.name, count: items.filter((i) => i.site === l.name).length }));
     out.links = db.prepare("SELECT * FROM links WHERE project_id = ? AND role = 'client' ORDER BY id DESC")
       .all(projectId).map(linkRow);
@@ -328,7 +331,9 @@ export function createApp(db, { webDist, filesDir = mkdtempSync(join(tmpdir(), '
   };
   const itemCleanup = setInterval(cleanupExpiredItems, 1000);
   itemCleanup.unref();
-  const admin = adminDigits();
+  // The team code: the one they set in the app, else ADMIN_CODE from the environment.
+  const envAdmin = adminDigits();
+  const adminCode = () => db.prepare('SELECT admin_code FROM projects ORDER BY id LIMIT 1').get()?.admin_code || envAdmin;
   const limits = limiter();
   const app = express();
   app.disable('x-powered-by');
@@ -423,7 +428,7 @@ export function createApp(db, { webDist, filesDir = mkdtempSync(join(tmpdir(), '
 
       const old = loadSession(req);
       // endSession is a no-op on an already ended row.
-      if (same(code, admin)) {
+      if (same(code, adminCode())) {
         const project = db.prepare('SELECT id FROM projects ORDER BY id LIMIT 1').get();
         if (!project) throw new HttpError(503, 'no_project', 'There is no project yet.');
         limits.clear(ipKey);
@@ -1046,6 +1051,64 @@ export function createApp(db, { webDist, filesDir = mkdtempSync(join(tmpdir(), '
     endLinkSessions(l.id);
     closeLinkStreams(l.id);
   }));
+
+  // Email a client their link and code (Mailtrap). Outside handle(): no transaction is
+  // held open while the mail service answers, and nothing in the database changes.
+  const EMAIL = /^[^\s@,;<>]+@[^\s@,;<>]+\.[^\s@,;<>]+$/;
+  api.post('/links/:id/email', only('admin'), async (req, res, next) => {
+    try {
+      const l = findLink(req);
+      if (!mailReady()) throw new HttpError(503, 'mail_off', 'Email is not set up on this server.');
+      if (linkStatus(l) !== 'active') throw new HttpError(409, 'link_ended', 'Reactivate or renew this link before sharing it.');
+      const raw = Array.isArray(req.body.to) ? req.body.to : String(req.body.to || '').split(/[,;\s]+/);
+      const to = [...new Set(raw.map((e) => String(e).trim().toLowerCase()).filter(Boolean))];
+      if (!to.length) throw new HttpError(400, 'invalid', 'Enter the email address to send it to.');
+      if (to.length > 10) throw new HttpError(400, 'invalid', 'Send to 10 addresses or fewer at a time.');
+      const bad = to.filter((e) => e.length > 254 || !EMAIL.test(e));
+      if (bad.length) throw new HttpError(400, 'invalid', `Check ${bad.join(', ')}.`);
+      const base = (process.env.BASE_URL || `${req.protocol}://${req.get('host')}`).replace(/\/$/, '');
+      const msg = accessEmail({ label: l.label, code: `R-${l.code}`, expiresAt: l.expires_at }, `${base}/c/${l.token}`);
+      try {
+        await sendMail({ to, ...msg });
+      } catch (e) {
+        if (e instanceof MailError) throw new HttpError(502, 'mail_failed', e.message);
+        throw e;
+      }
+      res.json({ sent: to });
+    } catch (e) {
+      next(e);
+    }
+  });
+
+  // Reset the team code: a new one is emailed first and saved only once the email is
+  // accepted, so a failed send never leaves the team without a code it knows. Other team
+  // sessions end; this one stays signed in.
+  api.post('/admin/code', only('admin'), async (req, res, next) => {
+    try {
+      if (!mailReady()) throw new HttpError(503, 'mail_off', 'Email is not set up on this server.');
+      const email = String(req.body.email || '').trim().toLowerCase();
+      if (!email) throw new HttpError(400, 'invalid', 'Enter the email address to send the new code to.');
+      if (email.length > 254 || !EMAIL.test(email)) throw new HttpError(400, 'invalid', `Check ${email}.`);
+      const old = adminCode();
+      let code;
+      do code = newCode(); while (code === old || db.prepare("SELECT 1 FROM links WHERE code = ? AND role = 'client'").get(code));
+      const base = (process.env.BASE_URL || `${req.protocol}://${req.get('host')}`).replace(/\/$/, '');
+      try {
+        await sendMail({ to: [email], ...adminCodeEmail(`R-${code}`, `${base}/signin`), category: 'team-code' });
+      } catch (e) {
+        if (e instanceof MailError) throw new HttpError(502, 'mail_failed', `${e.message} Your code has not changed.`);
+        throw e;
+      }
+      const me = loadSession(req);
+      tx(db, () => {
+        db.prepare('UPDATE projects SET admin_code = ?, admin_email = ? WHERE id = ?').run(code, email, req.projectId);
+        db.prepare("UPDATE sessions SET ended_at = strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE role = 'admin' AND ended_at IS NULL AND id != ?").run(me?.id ?? 0);
+      });
+      res.json({ code: `R-${code}`, sent: email });
+    } catch (e) {
+      next(e);
+    }
+  });
 
   app.use('/api/p', api);
 

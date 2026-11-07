@@ -1524,3 +1524,23 @@ li.tl-now .tl-dot { background: var(--accent); border-color: var(--accent); colo
 .autosave-busy { color: var(--muted); }
 .autosave-err { color: var(--accent); font-weight: 600; }
 .reset-confirm { display: inline-flex; align-items: baseline; gap: 10px; color: var(--ink-2); }
+
+/* Share by email: recipient, message preview, and the three ways to open the draft. */
+.mail-copied { display: flex; align-items: center; gap: 6px; color: var(--ok-fg); }
+.mail-hint { margin-top: 6px; }
+.mail-preview { margin-top: 6px; border: 1px solid var(--rule); background: var(--surface-2); border-radius: var(--radius); }
+.mail-subject { padding: 10px 12px; border-bottom: 1px solid var(--rule-soft); font-size: 13px; font-weight: 600; }
+.mail-body { margin: 0; padding: 10px 12px; font: inherit; font-size: 13px; line-height: 1.5; color: var(--ink-2); white-space: pre-wrap; overflow-wrap: anywhere; }
+.mail-foot { flex-wrap: wrap; }
+.mail-foot .btn { text-decoration: none; }
+@media (max-width: 520px) { .mail-foot .btn { flex: 1 1 0; min-width: 0; } .mail-foot .btn-p { flex-basis: 100%; } }
+.mail-result { flex: 1 1 100%; display: flex; align-items: center; gap: 6px; font-size: 13px; }
+.mail-result.is-ok { color: var(--ok-fg); }
+.mail-result.is-err { color: var(--chg-fg); }
+
+/* Team code reset: the lead line, then the new code once it is emailed. */
+.tc-lead { margin-top: -4px; }
+.tc-done { display: flex; flex-direction: column; gap: 12px; }
+.tc-ok { display: flex; align-items: center; gap: 6px; color: var(--ok-fg); font-size: 14px; font-weight: 500; overflow-wrap: anywhere; }
+.tc-code-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 12px 14px; background: var(--surface-2); border: 1px solid var(--rule); border-radius: var(--radius); }
+.tc-code { font-family: ui-monospace, Consolas, monospace; font-size: 22px; font-weight: 600; letter-spacing: 0.06em; }

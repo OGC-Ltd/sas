@@ -1,0 +1,75 @@
+// Email through Mailtrap's sending API. The token is MAILTRAP_TOKEN (or MAIL_TRAP);
+// the sender must be on a domain verified in Mailtrap (raioperations.com).
+const SEND_URL = 'https://send.api.mailtrap.io/api/send';
+const token = () => process.env.MAILTRAP_TOKEN || process.env.MAIL_TRAP || '';
+
+export const mailReady = () => Boolean(token());
+
+export class MailError extends Error {}
+
+export async function sendMail({ to, subject, text, html, category }) {
+  const res = await fetch(SEND_URL, {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${token()}`, 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      from: { email: process.env.MAIL_FROM_EMAIL || 'sas@raioperations.com', name: process.env.MAIL_FROM_NAME || 'SAS Logistics' },
+      to: to.map((email) => ({ email })),
+      subject,
+      text,
+      html,
+      category: category || 'client-access'
+    }),
+    signal: AbortSignal.timeout(15000)
+  }).catch((e) => { throw new MailError(e.name === 'TimeoutError' ? 'The mail service did not answer. Try again.' : 'The mail service could not be reached. Try again.'); });
+  if (!res.ok) {
+    const body = await res.json().catch(() => ({}));
+    console.error('Mailtrap refused the email', res.status, body);
+    throw new MailError(res.status === 401 || res.status === 403
+      ? 'The mail service refused the sending key. Check MAIL_TRAP on the server.'
+      : `The email could not be sent${body.errors?.length ? `: ${body.errors.join('; ')}` : ''}.`);
+  }
+}
+
+const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const day = (iso) => new Date(iso).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'Africa/Dar_es_Salaam' });
+
+// The team's new admin code.
+export function adminCodeEmail(code, url) {
+  const subject = 'Your new SAS Logistics team code';
+  const text = [
+    'Your SAS Logistics team code was reset.', '',
+    `New code: ${code}`, '',
+    `Sign in at ${url}`, 'The old code no longer works, and other team sessions were signed out.', '',
+    'If you did not ask for this, sign in with the code above and reset it again.'
+  ].join('\n');
+  const html = `<div style="font-family:Arial,Helvetica,sans-serif;font-size:15px;line-height:1.5;color:#1a1a1a;max-width:520px">
+<p>Your SAS Logistics team code was reset.</p>
+<p>New code: <strong style="font-family:Consolas,monospace;font-size:17px;letter-spacing:1px">${esc(code)}</strong></p>
+<p><a href="${esc(url)}" style="display:inline-block;padding:10px 18px;background:#c8102e;color:#fff;text-decoration:none;border-radius:4px;font-weight:600">Sign in</a></p>
+<p style="font-size:13px;color:#555">The old code no longer works, and other team sessions were signed out. If you did not ask for this, sign in with the code above and reset it again.</p>
+</div>`;
+  return { subject, text, html };
+}
+
+// The access email: the same words the Share sheet shows, as text and simple HTML.
+export function accessEmail({ label, code, expiresAt }, url) {
+  const subject = 'Your SAS Logistics shipment tracker access';
+  const until = day(expiresAt);
+  const text = [
+    `Hello ${label},`, '',
+    'You can follow your shipments with SAS Logistics here:', url, '',
+    `Access code: ${code}`, `Valid until ${until}.`, '',
+    'Open the link, then enter the code when asked.', '',
+    'SAS Logistics'
+  ].join('\n');
+  const html = `<div style="font-family:Arial,Helvetica,sans-serif;font-size:15px;line-height:1.5;color:#1a1a1a;max-width:520px">
+<p>Hello ${esc(label)},</p>
+<p>You can follow your shipments with SAS Logistics here:</p>
+<p><a href="${esc(url)}" style="display:inline-block;padding:10px 18px;background:#c8102e;color:#fff;text-decoration:none;border-radius:4px;font-weight:600">Open the shipment tracker</a></p>
+<p style="font-size:13px;color:#555;word-break:break-all">${esc(url)}</p>
+<p>Access code: <strong style="font-family:Consolas,monospace;font-size:17px;letter-spacing:1px">${esc(code)}</strong><br>Valid until ${esc(until)}.</p>
+<p>Open the link, then enter the code when asked.</p>
+<p>SAS Logistics</p>
+</div>`;
+  return { subject, text, html };
+}

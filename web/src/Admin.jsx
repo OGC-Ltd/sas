@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { useAction, useUpload, MAX_FILE } from './api.js';
 import { ClientLinks } from './ClientLinks.jsx';
+import { TeamCode } from './TeamCode.jsx';
 import { ShippingLines } from './ShippingLines.jsx';
 import { ChatDock } from './Chat.jsx';
 import { plural, lineStats, dateLong, dateTimeLong, PHASES, phaseOf, isOverdue, moneyList, chargeTotals, stepLabel } from './model.js';
@@ -20,6 +21,7 @@ export default function Admin({ data }) {
   const [sel, setSel] = useState(() => data.items[0]?.no);
   const [panel, setPanel] = useState(false);
   const [share, setShare] = useState(false);
+  const [teamCode, setTeamCode] = useState(false);
   const [adding, setAdding] = useState(false);
   const [managing, setManaging] = useState(false);
   const act = useAction({ onError: (e) => toast(e.message) });
@@ -63,12 +65,14 @@ export default function Admin({ data }) {
           </div>
           <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
             <button className="btn btn-s" onClick={() => setShare(true)} aria-haspopup="dialog" style={{ padding: '0 14px' }}>{Icon.link()}Client access</button>
+            <button className="btn btn-s" onClick={() => setTeamCode(true)} aria-haspopup="dialog" style={{ padding: '0 14px' }}>{Icon.lock(14)}Team code</button>
             <button className="btn btn-p" onClick={() => setAdding(true)} style={{ padding: '0 14px' }}>{Icon.plus()}New shipment</button>
           </div>
         </section>
 
         {managing && <ShippingLines lines={data.lines} act={act} onClose={() => setManaging(false)} />}
-        {share && <ClientLinks links={data.links} act={act} onClose={() => setShare(false)} />}
+        {teamCode && <TeamCode email={data.adminEmail} canSend={!!data.mail} onClose={() => setTeamCode(false)} />}
+        {share && <ClientLinks links={data.links} mail={!!data.mail} act={act} onClose={() => setShare(false)} />}
 
         <Overview items={items} stages={stages} sites={data.sites} filter={filter} stageFilter={stageF} onManageLines={() => setManaging(true)} />
 

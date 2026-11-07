@@ -601,3 +601,103 @@ test('one message to several clients: each gets a private copy, files travel wit
   const chat = (await team('/p/chat/read', 'POST', { thread: [A.id, B.id] })).body.chat;
   assert.deepEqual([chat.threadUnread[A.id], chat.threadUnread[B.id]], [undefined, undefined]);
 });
+
+test('the team emails a client their link and code through Mailtrap', async () => {
+  const realFetch = globalThis.fetch;
+  const sent = [];
+  // Only calls to Mailtrap are faked; the test's own requests to the app pass through.
+  globalThis.fetch = async (u, init) => {
+    if (String(u).startsWith('https://send.api.mailtrap.io/')) {
+      sent.push({ auth: init.headers.Authorization, body: JSON.parse(init.body) });
+      return new Response('{"success":true}', { status: 200 });
+    }
+    return realFetch(u, init);
+  };
+  const before = { token: process.env.MAIL_TRAP, base: process.env.BASE_URL };
+  try {
+    delete process.env.MAIL_TRAP;
+    const a = await signIn(ADMIN);
+    const id = (await a('/p')).body.links.find((l) => l.label === 'RAI').id;
+    assert.equal((await a('/p')).body.mail, false);
+    assert.equal((await a(`/p/links/${id}/email`, 'POST', { to: 'ops@rai.co.tz' })).body.error, 'mail_off');
+
+    process.env.MAIL_TRAP = 'test-token';
+    process.env.BASE_URL = 'https://sas.example.com';
+    assert.equal((await a('/p')).body.mail, true);
+    assert.equal((await a(`/p/links/${id}/email`, 'POST', { to: 'ops@rai, x' })).status, 400);
+    assert.equal(sent.length, 0);
+
+    const r = await a(`/p/links/${id}/email`, 'POST', { to: 'Ops@RAI.co.tz, finance@rai.co.tz' });
+    assert.equal(r.status, 200, JSON.stringify(r.body));
+    assert.deepEqual(r.body.sent, ['ops@rai.co.tz', 'finance@rai.co.tz']);
+    assert.equal(sent.length, 1);
+    const m = sent[0].body;
+    assert.equal(sent[0].auth, 'Bearer test-token');
+    assert.deepEqual(m.to, [{ email: 'ops@rai.co.tz' }, { email: 'finance@rai.co.tz' }]);
+    assert.ok(m.text.includes(`https://sas.example.com/c/${link.token}`));
+    assert.ok(m.text.includes(`Access code: ${link.code}`));
+
+    // A client cannot send, and a revoked link is not shared.
+    const c = await signIn(link.code, link.token);
+    assert.equal((await c(`/p/links/${id}/email`, 'POST', { to: 'x@y.com' })).status, 403);
+    const other = (await a('/p/links', 'POST', { label: 'Old client' })).body.links[0];
+    await a(`/p/links/${other.id}/revoke`, 'POST');
+    assert.equal((await a(`/p/links/${other.id}/email`, 'POST', { to: 'x@y.com' })).body.error, 'link_ended');
+    assert.equal(sent.length, 1);
+  } finally {
+    globalThis.fetch = realFetch;
+    if (before.token === undefined) delete process.env.MAIL_TRAP; else process.env.MAIL_TRAP = before.token;
+    if (before.base === undefined) delete process.env.BASE_URL; else process.env.BASE_URL = before.base;
+  }
+});
+
+test('the team resets its own code; the new one is emailed first, then replaces the old', async () => {
+  const realFetch = globalThis.fetch;
+  const sent = [];
+  let refuse = false;
+  globalThis.fetch = async (u, init) => {
+    if (String(u).startsWith('https://send.api.mailtrap.io/')) {
+      sent.push(JSON.parse(init.body));
+      return refuse ? new Response('{"errors":["quota"]}', { status: 429 }) : new Response('{"success":true}', { status: 200 });
+    }
+    return realFetch(u, init);
+  };
+  const before = process.env.MAIL_TRAP;
+  process.env.MAIL_TRAP = 'test-token';
+  try {
+    const me = await signIn(ADMIN);
+    const other = await signIn(ADMIN);
+    assert.equal((await me('/p/admin/code', 'POST', { email: 'not-an-email' })).status, 400);
+
+    // A refused email changes nothing: the old code still works.
+    refuse = true;
+    const failed = await me('/p/admin/code', 'POST', { email: 'ops@sas.co.tz' });
+    assert.equal(failed.body.error, 'mail_failed');
+    assert.match(failed.body.message, /has not changed/);
+    assert.equal((await other('/p')).status, 200);
+    await signIn(ADMIN);
+
+    refuse = false;
+    const r = await me('/p/admin/code', 'POST', { email: 'Ops@SAS.co.tz' });
+    assert.equal(r.status, 200, JSON.stringify(r.body));
+    assert.match(r.body.code, /^R-\d{6}$/);
+    assert.notEqual(r.body.code, ADMIN);
+    const mail = sent.at(-1);
+    assert.deepEqual(mail.to, [{ email: 'ops@sas.co.tz' }]);
+    assert.ok(mail.text.includes(`New code: ${r.body.code}`));
+
+    // This session stays; the other team session is signed out; only the new code opens.
+    assert.equal((await me('/p')).body.adminEmail, 'ops@sas.co.tz');
+    assert.equal((await other('/p')).status, 401);
+    assert.equal((await browser()('/auth/login', 'POST', { code: ADMIN })).status, 401);
+    await signIn(r.body.code);
+
+    // A client cannot reset the team code.
+    const c = await signIn(link.code, link.token);
+    assert.equal((await c('/p/admin/code', 'POST', { email: 'x@y.com' })).status, 403);
+  } finally {
+    globalThis.fetch = realFetch;
+    if (before === undefined) delete process.env.MAIL_TRAP; else process.env.MAIL_TRAP = before;
+    db.prepare('UPDATE projects SET admin_code = NULL, admin_email = NULL').run();
+  }
+});

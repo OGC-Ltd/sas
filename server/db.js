@@ -214,6 +214,9 @@ function migrate(db) {
   // projects.team_seen_at: when the last team page closed, for the client's "Last active".
   const projectCols = new Set(db.prepare('PRAGMA table_info(projects)').all().map((c) => c.name));
   if (!projectCols.has('team_seen_at')) db.exec('ALTER TABLE projects ADD COLUMN team_seen_at TEXT');
+  // The team's own code once they reset it (digits; NULL = ADMIN_CODE), and where it was emailed.
+  if (!projectCols.has('admin_code')) db.exec('ALTER TABLE projects ADD COLUMN admin_code TEXT');
+  if (!projectCols.has('admin_email')) db.exec('ALTER TABLE projects ADD COLUMN admin_email TEXT');
   const itemCols = new Set(db.prepare('PRAGMA table_info(items)').all().map((c) => c.name));
   if (!itemCols.has('created_at')) {
     db.exec('ALTER TABLE items ADD COLUMN created_at TEXT');

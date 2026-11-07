@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { dateLong } from './model.js';
 import { Icon, Presence } from './ui.jsx';
 import { useLive } from './api.js';
+import { ShareByEmail, accessMessage } from './ShareByEmail.jsx';
 
 const DAY = 24 * 60 * 60 * 1000;
 const VALID_FOR = [7, 14, 30, 60, 90];
@@ -33,7 +34,7 @@ const VIEWS = [
 // One link and code per client. Opened from the admin header, so codes are not on
 // screen while the workspace is shared. Built for dozens of clients: each one is a
 // single line until opened.
-export function ClientLinks({ links, act, onClose }) {
+export function ClientLinks({ links, mail, act, onClose }) {
   const ref = useRef();
   const searchRef = useRef();
   const live = useLive();
@@ -51,6 +52,7 @@ export function ClientLinks({ links, act, onClose }) {
   const [fresh, setFresh] = useState(null);
   // The page toast sits under the modal's top layer, so the sheet reports in its own footer.
   const [notice, setNotice] = useState(null);
+  const [sharing, setSharing] = useState(null);
   useEffect(() => { ref.current?.showModal(); }, []);
   useEffect(() => {
     if (!copied) return undefined;
@@ -87,6 +89,13 @@ export function ClientLinks({ links, act, onClose }) {
       setNotice({ tone: 'err', text: 'Copy failed. Open the client and select the text by hand.' });
     }
   };
+  // Share: the whole message (link and code) goes on the clipboard, then the email sheet opens.
+  const share = async (l) => {
+    let ok = true;
+    try { await navigator.clipboard.writeText(accessMessage(l, urlOf(l)).body); } catch { ok = false; }
+    setNotice(null);
+    setSharing({ link: l, copied: ok });
+  };
   const create = (e) => {
     e.preventDefault();
     setTried(true);
@@ -119,7 +128,7 @@ export function ClientLinks({ links, act, onClose }) {
             <p id="cl-sub" className="sheet-sub">
               {links.length} {links.length === 1 ? 'client' : 'clients'}
               {onlineNow > 0 && <> · <span className="cl-sub-on">{onlineNow} online now</span></>}
-              {' · '}Send each code separately from its link, by phone or SMS.
+              {' · '}Share copies a client’s link and code and emails them.
             </p>
           </div>
           <button type="button" className="icon-btn" onClick={() => ref.current.close()} aria-label="Close">{Icon.close(18)}</button>
@@ -206,6 +215,8 @@ export function ClientLinks({ links, act, onClose }) {
                             aria-label={`Copy ${l.label}'s code`} title="Copy code">{done('code') ? Icon.check(16) : Icon.copy(16)}</button>
                           <button type="button" className="cl-q" data-state={done('link') ? 'success' : undefined} onClick={() => copy(l, 'link')}
                             aria-label={`Copy ${l.label}'s link`} title="Copy link">{done('link') ? Icon.check(16) : Icon.link(16)}</button>
+                          <button type="button" className="cl-q" onClick={() => share(l)} aria-haspopup="dialog"
+                            aria-label={`Share ${l.label}'s link and code`} title="Share link and code">{Icon.share(16)}</button>
                         </span>
                       )}
                     </div>
@@ -264,6 +275,7 @@ export function ClientLinks({ links, act, onClose }) {
                                 onClick={() => run({ path: `/links/${l.id}/reactivate` }, `${l.label}'s link works again.`)}>Reactivate</button>
                             ) : (
                               <>
+                                <button type="button" className="btn btn-p" onClick={() => share(l)} aria-haspopup="dialog">{Icon.share(16)}Share</button>
                                 <button type="button" className="btn btn-s" disabled={busy}
                                   onClick={() => { setEditing(l.id); setUntil(isoDay(Math.max(Date.now(), Date.parse(l.expiresAt)) + 30 * DAY)); setConfirm(null); }}>
                                   {l.status === 'expired' ? 'Renew' : 'Extend'}
@@ -289,6 +301,7 @@ export function ClientLinks({ links, act, onClose }) {
           <button type="button" className="btn btn-s" onClick={() => ref.current.close()}>Done</button>
         </footer>
       </div>
+      {sharing && <ShareByEmail link={sharing.link} url={urlOf(sharing.link)} copied={sharing.copied} canSend={mail} onClose={() => setSharing(null)} />}
     </dialog>
   );
 }

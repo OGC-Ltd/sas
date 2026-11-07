@@ -72,7 +72,7 @@ npm test       # 23 server tests (node:test)
 Live at **https://sas.raioperations.com**, on the same server as project-manager (`13.246.242.87`).
 
 - **The proxy is project-manager's Caddy.** It owns ports 80 and 443 and loads every file in `~/project-manager/sites/`. This repo's [`sas.caddy`](sas.caddy) is the SAS site block there; Caddy reaches the `sas` container over the shared Docker network `edge` and renews the certificate itself.
-- **The app** lives in `~/sas` on the server: [`compose.yaml`](compose.yaml), plus a `.env` holding `ADMIN_CODE`, `BASE_URL` and `IMAGE`.
+- **The app** lives in `~/sas` on the server: [`compose.yaml`](compose.yaml), plus a `.env` holding `ADMIN_CODE`, `BASE_URL`, `IMAGE` and `MAIL_TRAP`.
 - **Deploys:** every push to `main` goes live after the tests pass. The deploy job reads `DEPLOY_HOST`, `DEPLOY_USER`, `DEPLOY_KEY` and `DEPLOY_KNOWN_HOSTS` from this repo's `production` environment:
 
 ```
@@ -105,7 +105,7 @@ All settings are environment variables. In Docker they come from `.env` (see [`.
 
 | Variable | Default | What it does |
 | --- | --- | --- |
-| `ADMIN_CODE` | built-in development code | Opens the team view. Set your own in production. |
+| `ADMIN_CODE` | built-in development code | Opens the team view until the team resets its code in the app (Team code); from then on the code saved in the database wins. |
 | `PORT` | `3100` | HTTP port |
 | `HOST` | `127.0.0.1` | Interface to bind (`0.0.0.0` in the container) |
 | `DB_FILE` | `data/sas-shipments.db` | SQLite database file |
@@ -113,6 +113,8 @@ All settings are environment variables. In Docker they come from `.env` (see [`.
 | `BASE_URL` | `http://localhost:5176` | Public address used when links are printed |
 | `COOKIE_SECURE` | off (`1` in Docker) | Send the session cookie over HTTPS only |
 | `TRUST_PROXY` | off (`1` in Docker) | Proxy hops to trust for the client’s IP, so sign-in limits count each client separately |
+| `MAIL_TRAP` | — | Mailtrap sending token. Turns on emailing a client's link and code, and resetting the team code by email |
+| `MAIL_FROM_EMAIL` | `sas@raioperations.com` | Sender address; its domain must be verified in Mailtrap |
 
 ## Client access
 
