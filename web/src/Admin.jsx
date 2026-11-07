@@ -129,7 +129,7 @@ export default function Admin({ data }) {
           </section>
 
           {/* Re-keyed on updatedAt so a save from another SAS page resets the form to what is now true. */}
-          {item && <Editor key={`${item.no}:${item.updatedAt}`} item={item} data={data} act={act} toast={toast} open={panel} onDelete={removeItem} onClose={() => setPanel(false)} />}
+          {item && <Editor key={item.no} item={item} data={data} act={act} toast={toast} open={panel} onDelete={removeItem} onClose={() => setPanel(false)} />}
         </div>
       </main>
       <Footer />
@@ -174,6 +174,7 @@ function DateField({ id, value, onChange, min, invalid }) {
 
 // `reached` is the stage saved on the server: the form offers it, any earlier one, and the next.
 function ShipmentFields({ f, set, data, tried, idp, reached = -1 }) {
+  const [confirmReset, setConfirmReset] = useState(false);
   const err = tried ? problems(f) : {};
   const field = (k) => (e) => set({ ...f, [k]: e.target.value });
   const setCharge = (i, k) => (e) => set({ ...f, charges: f.charges.map((c, j) => (j === i ? { ...c, [k]: e.target.value } : c)) });
@@ -199,9 +200,15 @@ function ShipmentFields({ f, set, data, tried, idp, reached = -1 }) {
       <div>
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'baseline', gap: 12 }}>
           <label className="label" htmlFor={`${idp}-stage`}>Stage</label>
-          {reached > 0 && f.stage !== data.stages[0] && (
-            <button type="button" className="btn-link" onClick={() => set({ ...f, stage: data.stages[0] })}>Reset to stage 1</button>
-          )}
+          {reached > 0 && f.stage !== data.stages[0] && (confirmReset ? (
+            <span className="reset-confirm small">
+              Restart at stage 1?
+              <button type="button" className="btn-link" onClick={() => { setConfirmReset(false); set({ ...f, stage: data.stages[0] }); }}>Yes, reset</button>
+              <button type="button" className="btn-link" onClick={() => setConfirmReset(false)}>No</button>
+            </span>
+          ) : (
+            <button type="button" className="btn-link" onClick={() => setConfirmReset(true)}>Reset to stage 1</button>
+          ))}
         </div>
         <select id={`${idp}-stage`} className="field" value={f.stage} onChange={field('stage')}>
           {data.stages.map((s, i) => (
@@ -209,7 +216,7 @@ function ShipmentFields({ f, set, data, tried, idp, reached = -1 }) {
           ))}
         </select>
         <p className="small muted" style={{ marginTop: 6 }}>
-          {reached > 0 && f.stage === data.stages[0] ? 'Back to stage 1: save to restart this shipment from the beginning.' : reached < 0 ? 'A new shipment starts at stage 1.' : reached >= data.stages.length - 1 ? 'This shipment has reached the last stage.' : `Stages open one at a time: next is ${reached + 2}. ${data.stages[reached + 1]}.`}
+          {reached > 0 && f.stage === data.stages[0] ? 'Back at stage 1: the shipment restarts from the beginning.' : reached < 0 ? 'A new shipment starts at stage 1.' : reached >= data.stages.length - 1 ? 'This shipment has reached the last stage.' : `Stages open one at a time: next is ${reached + 2}. ${data.stages[reached + 1]}.`}
         </p>
       </div>
 
@@ -264,13 +271,56 @@ function ShipmentFields({ f, set, data, tried, idp, reached = -1 }) {
 function Editor({ item, data, act, toast, open, onDelete, onClose }) {
   const [f, setF] = useState(() => fromItem(item));
   const [tried, setTried] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState(null);
   const files = useItemFiles(item, toast);
-  const save = () => {
-    setTried(true);
-    if (Object.keys(problems(f)).length) return;
-    act.mutate({ path: `/items/${item.no}`, method: 'PATCH', body: toBody(f) }, { onSuccess: () => toast('Saved. RAI sees the update now.') });
-  };
   const preview = { ...item, ...toBody(f) };
+
+  // Autosave: a valid change is saved after a short pause, with no Save button.
+  // `known` is the shipment as the server has it; `failed` is a version the server refused,
+  // so it is not sent again until it changes.
+  const body = JSON.stringify(toBody(f));
+  const known = useRef(JSON.stringify(toBody(fromItem(item))));
+  const inFlight = useRef(null);
+  const failed = useRef(null);
+  const bad = Object.keys(problems(f)).length > 0;
+  const dirty = body !== known.current;
+  const send = (b) => {
+    inFlight.current = b;
+    setSaving(true);
+    act.mutate({ path: `/items/${item.no}`, method: 'PATCH', body: JSON.parse(b) }, {
+      onSuccess: () => { failed.current = null; setError(null); },
+      onError: (e) => { failed.current = b; setError(e.message); },
+      onSettled: () => { inFlight.current = null; setSaving(false); }
+    });
+  };
+  // A newer version arrives (this save, or another SAS user): take it unless typing is under way.
+  useEffect(() => {
+    const fresh = JSON.stringify(toBody(fromItem(item)));
+    if (body === known.current || body === fresh) setF(fromItem(item));
+    known.current = fresh;
+  }, [item.updatedAt]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => {
+    // known.current is read here, not `dirty`: a save that just landed has already moved it.
+    if (body === known.current || saving || body === failed.current) return undefined;
+    const t = setTimeout(() => {
+      if (body === known.current) return;
+      if (bad) setTried(true);
+      else send(body);
+    }, 700);
+    return () => clearTimeout(t);
+  }, [body, saving]); // eslint-disable-line react-hooks/exhaustive-deps
+  // Leaving this shipment with a change still waiting: save it now.
+  const latest = useRef();
+  latest.current = { body, dirty, bad };
+  useEffect(() => () => {
+    const l = latest.current;
+    if (l.dirty && !l.bad && l.body !== inFlight.current && l.body !== failed.current) send(l.body);
+  }, []); // eslint-disable-line react-hooks/exhaustive-deps
+  const state = error && body === failed.current ? { tone: 'err', text: `Not saved: ${error}` }
+    : bad && tried ? { tone: 'err', text: 'Fix the highlighted field and it saves by itself.' }
+    : saving || dirty ? { tone: 'busy', text: 'Saving…' }
+    : { tone: 'ok', text: 'All changes saved. RAI sees them straight away.' };
 
   return (
     <aside aria-label="Edit shipment" className={open ? 'detail review open' : 'detail review'} style={{ flexBasis: 400 }}>
@@ -314,12 +364,10 @@ function Editor({ item, data, act, toast, open, onDelete, onClose }) {
         </section>
       </div>
 
-      <footer className="review-dock" aria-label="Save">
-        <p className="review-dock-note">Saved changes show on RAI&apos;s tracker straight away.</p>
-        <div className="review-dock-actions">
-          <button className="btn btn-s" disabled={act.isPending} onClick={() => { setF(fromItem(item)); setTried(false); }}>Reset</button>
-          <button className="btn btn-p" disabled={act.isPending} aria-busy={act.isPending} onClick={save}>Save shipment</button>
-        </div>
+      <footer className="review-dock autosave-dock" aria-label="Save status">
+        <p role="status" className={`autosave autosave-${state.tone}`}>
+          {state.tone === 'ok' && Icon.check(14)}{state.text}
+        </p>
       </footer>
     </aside>
   );

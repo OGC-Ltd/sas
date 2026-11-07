@@ -206,8 +206,32 @@ export function StageStrip({ stages, items, filter, stageFilter, phone }) {
   );
 }
 
+// Shipping line cards as a carousel: four in view, arrows (or a swipe) for the rest.
+function LineCarousel({ children, count }) {
+  const ref = useRef();
+  const [edge, setEdge] = useState({ start: true, end: true });
+  const measure = () => {
+    const el = ref.current;
+    if (el) setEdge({ start: el.scrollLeft <= 2, end: el.scrollLeft + el.clientWidth >= el.scrollWidth - 2 });
+  };
+  useEffect(() => {
+    measure();
+    window.addEventListener('resize', measure);
+    return () => window.removeEventListener('resize', measure);
+  }, [count]);
+  const slide = (dir) => ref.current?.scrollBy({ left: dir * ref.current.clientWidth, behavior: 'smooth' });
+  return (
+    <div className="lines-carousel">
+      {!edge.start && <button type="button" className="lines-arrow lines-prev" onClick={() => slide(-1)} aria-label="Previous shipping lines">{Icon.chevronLeft(18)}</button>}
+      <div className="lines" ref={ref} onScroll={measure} role="group" aria-label="Shipping lines">{children}</div>
+      {!edge.end && <button type="button" className="lines-arrow lines-next" onClick={() => slide(1)} aria-label="More shipping lines">{svg(18, <path d="M9 6l6 6-6 6" />, { strokeWidth: 2 })}</button>}
+    </div>
+  );
+}
+
 export function Overview({ items, stages, sites, filter, stageFilter, onManageLines, phone = false }) {
   const ov = overview(stages, items);
+  const cards = lineStats(items, sites);
   const due = chargeTotals(items);
   return (
     <section aria-labelledby="ov-title" className="ov-wrap">
@@ -245,8 +269,8 @@ export function Overview({ items, stages, sites, filter, stageFilter, onManageLi
               <button className="filter-all btn-s" aria-pressed={filter.all} onClick={filter.clear}>All lines</button>
             </span>
           </div>
-          <div className="lines">
-            {lineStats(items, sites).map((c) => {
+          <LineCarousel count={cards.length}>
+            {cards.map((c) => {
               const on = filter.has(c.site);
               return (
                 <button key={c.site} className="linecard" aria-pressed={on} onClick={() => filter.toggle(c.site)}
@@ -259,7 +283,7 @@ export function Overview({ items, stages, sites, filter, stageFilter, onManageLi
                 </button>
               );
             })}
-          </div>
+          </LineCarousel>
         </>
       )}
       {stageFilter && <StageStrip stages={stages} items={items} filter={filter} stageFilter={stageFilter} phone={phone} />}
