@@ -114,7 +114,7 @@ All settings are environment variables. In Docker they come from `.env` (see [`.
 | `COOKIE_SECURE` | off (`1` in Docker) | Send the session cookie over HTTPS only |
 | `TRUST_PROXY` | off (`1` in Docker) | Proxy hops to trust for the client’s IP, so sign-in limits count each client separately |
 | `MAIL_TRAP` | — | Mailtrap sending token. Turns on emailing a client's link and code, and resetting the team code by email |
-| `MAIL_FROM_EMAIL` | `sas@raioperations.com` | Sender address; its domain must be verified in Mailtrap |
+| `MAIL_FROM_EMAIL` | `no-reply@sas.raioperations.com` | Sender address; must be on `sas.raioperations.com`, the domain verified in Mailtrap (the token only works for it) |
 
 ## Client access
 

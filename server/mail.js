@@ -1,5 +1,6 @@
 // Email through Mailtrap's sending API. The token is MAILTRAP_TOKEN (or MAIL_TRAP);
-// the sender must be on a domain verified in Mailtrap (raioperations.com).
+// the sender must be on the domain verified in Mailtrap (sas.raioperations.com); the
+// token is scoped to that domain, and any other sender gets 401 Unauthorized.
 const SEND_URL = 'https://send.api.mailtrap.io/api/send';
 const token = () => process.env.MAILTRAP_TOKEN || process.env.MAIL_TRAP || '';
 
@@ -12,7 +13,7 @@ export async function sendMail({ to, subject, text, html, category }) {
     method: 'POST',
     headers: { Authorization: `Bearer ${token()}`, 'Content-Type': 'application/json' },
     body: JSON.stringify({
-      from: { email: process.env.MAIL_FROM_EMAIL || 'sas@raioperations.com', name: process.env.MAIL_FROM_NAME || 'SAS Logistics' },
+      from: { email: process.env.MAIL_FROM_EMAIL || 'no-reply@sas.raioperations.com', name: process.env.MAIL_FROM_NAME || 'SAS Logistics' },
       to: to.map((email) => ({ email })),
       subject,
       text,
