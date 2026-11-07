@@ -73,13 +73,13 @@ Live at **https://sas.raioperations.com**, on the same server as project-manager
 
 - **The proxy is project-manager's Caddy.** It owns ports 80 and 443 and loads every file in `~/project-manager/sites/`. This repo's [`sas.caddy`](sas.caddy) is the SAS site block there; Caddy reaches the `sas` container over the shared Docker network `edge` and renews the certificate itself.
 - **The app** lives in `~/sas` on the server: [`compose.yaml`](compose.yaml), plus a `.env` holding `ADMIN_CODE`, `BASE_URL` and `IMAGE`.
-- **Deploys:** the CI deploy job is written but off. It needs the `production` environment secrets (`DEPLOY_HOST`, `DEPLOY_USER`, `DEPLOY_KEY`, `DEPLOY_KNOWN_HOSTS`) in this repo. Once they are added, remove `false &&` from its condition and every push to `main` goes live after the tests pass:
+- **Deploys:** every push to `main` goes live after the tests pass. The deploy job reads `DEPLOY_HOST`, `DEPLOY_USER`, `DEPLOY_KEY` and `DEPLOY_KNOWN_HOSTS` from this repo's `production` environment:
 
 ```
 push ─▶ test ─▶ image (ghcr.io/ogc-ltd/sas:sha-<commit>) ─▶ deploy over SSH ─▶ health check
 ```
 
-**By hand, on the server** (build from a copy of the source; the server has no registry login):
+**By hand, on the server** (only if CI is unavailable: build from a copy of the source, since the server has no registry login):
 
 ```bash
 docker network inspect edge >/dev/null 2>&1 || docker network create edge

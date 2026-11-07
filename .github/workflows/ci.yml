@@ -60,10 +60,10 @@ jobs:
   deploy:
     # Ships the image just published to the server, next to project-manager. The registry
     # login uses this job's own token, which expires when the job ends, so the server keeps
-    # no GitHub credential. Needs the production environment secrets in THIS repo
-    # (DEPLOY_HOST, DEPLOY_USER, DEPLOY_KEY, DEPLOY_KNOWN_HOSTS); off until they are added.
+    # no GitHub credential. Uses this repo's production environment secrets
+    # (DEPLOY_HOST, DEPLOY_USER, DEPLOY_KEY, DEPLOY_KNOWN_HOSTS).
     needs: image
-    if: false && github.ref == 'refs/heads/main'
+    if: github.ref == 'refs/heads/main'
     environment:
       name: production
       url: https://sas.raioperations.com
