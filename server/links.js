@@ -6,8 +6,8 @@ import { dirname, join, resolve } from 'node:path';
 import { openDb, createClientLink, linkStatus } from './db.js';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
-const db = openDb(process.env.DB_FILE || join(root, 'data', 'project-manager.db'));
-const base = (process.env.BASE_URL || 'http://localhost:5176').replace(/\/$/, '');
+const db = openDb(process.env.DB_FILE || join(root, 'data', 'sas-shipments.db'));
+const base = (process.env.BASE_URL || 'http://localhost:5177').replace(/\/$/, '');
 
 const project = db.prepare('SELECT id, title FROM projects ORDER BY id LIMIT 1').get();
 if (!project) {

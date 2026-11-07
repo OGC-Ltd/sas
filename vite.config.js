@@ -6,8 +6,8 @@ export default defineConfig({
   plugins: [react()],
   build: { outDir: '../dist', emptyOutDir: true },
   server: {
-    port: 5176,
+    port: 5177,
     strictPort: true,
-    proxy: { '/api': 'http://127.0.0.1:3100' }
+    proxy: { '/api': 'http://127.0.0.1:3110' }
   }
 });

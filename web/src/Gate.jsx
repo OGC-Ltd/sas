@@ -6,8 +6,8 @@ import { Icon } from './ui.jsx';
 const digitsOf = (raw) => raw.replace(/^\s*R\s*-?/i, '').replace(/\D/g, '').slice(0, 6);
 
 const NOTICES = {
-  expired: 'This link has expired. Ask the project team to extend it.',
-  revoked: 'This link has been turned off. Ask the project team for a new one.',
+  expired: 'This link has expired. Ask SAS Logistics to extend it.',
+  revoked: 'This link has been turned off. Ask SAS Logistics for a new one.',
   session: 'You were signed out. Enter your code to continue.',
   logout: 'You have signed out.'
 };
@@ -40,16 +40,16 @@ export function Gate({ token, notice, onEnter }) {
     <div className="gate">
       <main className="gate-card" aria-labelledby="gate-title">
         <header className="gate-brand">
-          <img src="/logo.png" alt="" aria-hidden="true" />
-          <span className="gate-brand-name">RAI Group</span>
-          <span className="gate-brand-ctx">Project review</span>
+          <img src="/up.webp" alt="" aria-hidden="true" />
+          <span className="gate-brand-name">SAS <b>Logistics</b></span>
+          <span className="gate-brand-ctx">Shipment tracker</span>
         </header>
 
         <div className="gate-body">
           <h1 id="gate-title">Enter your access code</h1>
           <p className="gate-lede">{token
-            ? 'Your project team sent it with this link. It opens your view of the project.'
-            : 'Clients: open the link your project team sent you, then enter its code.'}</p>
+            ? 'SAS Logistics sent it with this link. It opens your shipment tracker.'
+            : 'RAI: open the link SAS Logistics sent you, then enter its code. SAS team: enter your team code.'}</p>
           {notice && <p className="gate-notice" role="status">{NOTICES[notice]}</p>}
 
           <form className="gate-form" onSubmit={submit} noValidate>
@@ -84,7 +84,7 @@ export function Gate({ token, notice, onEnter }) {
 
         <footer className="gate-card-foot">
           <span className="gate-lock" aria-hidden="true">{Icon.lock(14)}</span>
-          <p>No code? Ask the project team that sent you the review.</p>
+          <p>No code? Ask SAS Logistics for one.</p>
         </footer>
       </main>
       <p className="gate-legal"><span aria-label={`Copyright ${new Date().getFullYear()}`}>© {new Date().getFullYear()}</span></p>

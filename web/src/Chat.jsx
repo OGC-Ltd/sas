@@ -406,7 +406,7 @@ function Conversation({ chat, sel, team, links, active, names, toast, onBack, on
   const typing = team
     ? Object.keys(live.typing).map(Number).filter((from) => from && ids.includes(from))
       .map((from) => ({ key: from, who: names.get(from) || 'Client', initials: initialsOf(names.get(from)), av: 'av-client' }))
-    : live.typing.team ? [{ key: 'team', who: 'Project team', initials: 'PT', av: 'av-team' }] : [];
+    : live.typing.team ? [{ key: 'team', who: 'SAS Logistics', initials: 'SAS', av: 'av-team' }] : [];
 
   // Stay at the newest message while the reader is there, including when a picture
   // finishes loading and pushes the conversation taller.
@@ -414,7 +414,7 @@ function Conversation({ chat, sel, team, links, active, names, toast, onBack, on
   const toEnd = () => { if (pinned.current) body.current?.scrollTo({ top: body.current.scrollHeight }); };
   useEffect(toEnd, [msgs.length, typing.length]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  const title = !team ? 'Project team'
+  const title = !team ? 'SAS Logistics'
     : sel === 'all' ? 'Everyone'
     : ids.length === 0 ? 'New message'
     : ids.length === 1 ? names.get(single) || 'Client'
@@ -448,7 +448,7 @@ function Conversation({ chat, sel, team, links, active, names, toast, onBack, on
         {msgs.length === 0 && typing.length === 0 && (
           <div className="ch-empty">
             <p className="ch-empty-title">{canSend ? 'Start the conversation' : 'Choose who it is for'}</p>
-            <p>{!team ? 'Ask the project team anything, about one item or many. Only you and the team see this conversation.'
+            <p>{!team ? 'Ask SAS Logistics anything, about one shipment or many. Only you and SAS see this conversation.'
               : sel === 'all' ? 'Every client sees what you send here.'
               : single ? `Only ${names.get(single)} and the team see this conversation.`
               : ids.length ? 'Each client gets the message in their own private conversation.'
@@ -458,14 +458,14 @@ function Conversation({ chat, sel, team, links, active, names, toast, onBack, on
         <ol className="ch-msgs">
           {msgs.map((m, i) => {
             const mine = team === (m.author === 'team');
-            const who = m.author === 'team' ? (team ? 'You' : 'Project team') : (team ? names.get(m.thread) || m.threadLabel || 'Client' : 'You');
+            const who = m.author === 'team' ? (team ? 'You' : 'SAS Logistics') : (team ? names.get(m.thread) || m.threadLabel || 'Client' : 'You');
             const prev = msgs[i - 1];
             const first = !prev || prev.author !== m.author || (m.author === 'client' && prev.thread !== m.thread);
             const reach = reachText(m);
             const jumbo = isJumbo(m.text);
             return (
               <li key={m.id} className={`ch-msg${mine ? ' is-mine' : ''}${first ? ' is-first' : ''}`}>
-                {!mine && <span className={`avatar ${m.author === 'team' ? 'av-team' : 'av-client'}${first ? '' : ' is-ghost'}`} aria-hidden="true">{m.author === 'team' ? 'PT' : initialsOf(who)}</span>}
+                {!mine && <span className={`avatar ${m.author === 'team' ? 'av-team' : 'av-client'}${first ? '' : ' is-ghost'}`} aria-hidden="true">{m.author === 'team' ? 'SAS' : initialsOf(who)}</span>}
                 <div className="ch-msg-col">
                   {first && !mine && <span className="ch-who">{who}</span>}
                   {m.files?.length > 0 && <Attachments files={m.files} onView={setViewing} onLoad={toEnd} />}
@@ -483,7 +483,7 @@ function Conversation({ chat, sel, team, links, active, names, toast, onBack, on
         </ol>
       </div>
       <Composer disabled={!canSend} busy={act.isPending} toast={toast} typingSignal={typingSignal}
-        label={!team ? 'Message the project team' : sel === 'all' ? 'Message everyone' : single ? `Message ${names.get(single)}` : ids.length ? `Message ${plural(ids.length, 'client')}` : 'Choose who it is for first'}
+        label={!team ? 'Message SAS Logistics' : sel === 'all' ? 'Message everyone' : single ? `Message ${names.get(single)}` : ids.length ? `Message ${plural(ids.length, 'client')}` : 'Choose who it is for first'}
         hint={!team ? 'Message the team' : sel === 'all' ? 'Message everyone' : single ? 'Write a message' : ids.length ? `Message ${plural(ids.length, 'client')}` : 'Choose who first'}
         onSend={(text, files, done) => act.mutate({ path: '/chat/messages', body: { text, files, ...(team ? { to } : {}) } }, { onSuccess: done })} />
       {viewing && <FileViewer file={viewing.file} files={viewing.files} onClose={() => setViewing(null)} />}

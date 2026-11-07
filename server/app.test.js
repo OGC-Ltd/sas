@@ -4,7 +4,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { openDb, createClientLink, DAY } from './db.js';
-import { createApp } from './app.js';
+import { createApp, STAGES } from './app.js';
 
 const ADMIN = 'R-200288';
 let server, url, db, pid, link;
@@ -12,10 +12,10 @@ let server, url, db, pid, link;
 before(async () => {
   db = openDb(':memory:');
   ({ lastInsertRowid: pid } = db.prepare("INSERT INTO projects (title) VALUES ('Test')").run());
-  const ins = db.prepare('INSERT INTO items (project_id, no, site, title, info, stage, pct, status, version) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)');
-  ins.run(pid, 1, 'Kabras', 'Yard plan', 'Plan done', 'Submitted', 90, 'awaiting', 1);
-  ins.run(pid, 2, 'Kabras', 'Cameras', 'Installing', 'In progress', 40, 'draft', 0);
-  link = createClientLink(db, pid, { label: 'Kabras team' });
+  const ins = db.prepare('INSERT INTO items (project_id, no, site, title, info, stage, pct) VALUES (?, ?, ?, ?, ?, ?, ?)');
+  ins.run(pid, 1, 'Maersk', 'MSKU0000001', 'Loaded', STAGES[0], 8);
+  ins.run(pid, 2, 'MSC', 'MSCU0000002', 'At sea', STAGES[3], 31);
+  link = createClientLink(db, pid, { label: 'RAI' });
   server = createApp(db).listen(0);
   await new Promise((r) => server.once('listening', r));
   url = `http://127.0.0.1:${server.address().port}`;
@@ -179,12 +179,12 @@ test('admin creates a link for a new client', async () => {
 
 test('items expose a stable creation date and advance their last-updated date on edits', async () => {
   const a = await signIn(ADMIN);
-  let r = await a('/p/items', 'POST', { site: 'Kabras', title: 'Date test', info: '', stage: 'In progress', pct: 0 });
+  let r = await a('/p/items', 'POST', { site: 'Maersk', title: 'DATE-TEST', info: '', stage: STAGES[0] });
   const created = item(r.body, 3);
   assert.ok(created.createdAt);
   assert.equal(created.createdAt, created.updatedAt);
   await new Promise((resolve) => setTimeout(resolve, 10));
-  r = await a('/p/items/3', 'PATCH', { info: 'Updated', stage: 'Testing', pct: 50 });
+  r = await a('/p/items/3', 'PATCH', { site: 'Maersk', title: 'DATE-TEST', info: 'Updated', stage: STAGES[1] });
   const updated = item(r.body, 3);
   assert.equal(updated.createdAt, created.createdAt);
   assert.ok(Date.parse(updated.updatedAt) > Date.parse(created.updatedAt));
@@ -208,12 +208,12 @@ test('the team can delete and restore an item without losing its history', async
 
   r = await a('/p/items/2/restore', 'POST');
   assert.equal(r.status, 200);
-  assert.equal(item(r.body, 2).title, 'Cameras');
+  assert.equal(item(r.body, 2).title, 'MSCU0000002');
   assert.equal(r.body.deletedItems.some((it) => it.no === 2), false);
   assert.equal((await c('/p')).body.items.some((it) => it.no === 2), true);
   assert.equal((await a('/p/items/2/restore', 'POST')).status, 404);
 
-  await a('/p/items', 'POST', { site: 'Kabras', title: 'Expires soon', info: '', stage: 'In progress', pct: 0 });
+  await a('/p/items', 'POST', { site: 'Maersk', title: 'EXPIRES-SOON' });
   await a('/p/items/3', 'DELETE');
   db.prepare("UPDATE items SET deleted_at = strftime('%Y-%m-%dT%H:%M:%fZ','now', '-31 seconds') WHERE project_id = ? AND no = 3").run(pid);
   r = await a('/p/items/3/restore', 'POST');
@@ -227,40 +227,92 @@ test('the team can delete and restore an item without losing its history', async
     .get(pid).n, 0);
 });
 
-test('review flow: decide, undo, request changes, resubmit as version 2', async () => {
-  const c = await signIn(link.code, link.token);
+test('a shipment: consignment number, shipping line, a fixed stage, dates and charges', async () => {
   const a = await signIn(ADMIN);
-  assert.equal((await c('/p/items/1/decision', 'POST', { decision: 'changes', version: 1, reason: '  ' })).status, 400);
-  assert.equal(item((await c('/p/chat/messages', 'POST', { text: 'Question' })).body, 1).status, 'awaiting');
-  assert.equal((await c('/p/items/1/decision', 'POST', { decision: 'approved', version: 0 })).body.error, 'stale_version');
-  let r = await c('/p/items/1/decision', 'POST', { decision: 'approved', version: 1 });
-  assert.equal(item(r.body, 1).status, 'approved');
-  r = await c('/p/items/1/undo', 'POST');
-  assert.equal(item(r.body, 1).status, 'awaiting');
-  await c('/p/items/1/decision', 'POST', { decision: 'changes', version: 1, reason: 'Label the gates' });
-  assert.equal((await a('/p/items/1', 'PATCH', { info: 'x', stage: 'Submitted', pct: 90 })).status, 409);
-  r = await a('/p/items/1/resubmit', 'POST', { info: 'Gates labelled', stage: 'Submitted', pct: 95, changeNote: 'Gates now labelled' });
-  const it = item(r.body, 1);
-  assert.deepEqual([it.status, it.version, it.changeNote], ['awaiting', 2, 'Gates now labelled']);
-  r = await a('/p/items/2/submit', 'POST', { info: 'Ready', stage: 'Testing', pct: 100 });
-  assert.equal(item(r.body, 2).status, 'awaiting');
+  const c = await signIn(link.code, link.token);
+  const ship = { site: 'CMA CGM', title: 'CMAU7654321', info: 'Loaded', stage: STAGES[0], startDate: '2026-11-01', finishDate: '2026-11-20', eta: '2026-11-12',
+    charges: [{ name: 'Import duty', amount: 1500000, currency: 'TZS' }, { name: 'Agency fee', amount: 350, currency: 'USD' }] };
+  let r = await a('/p/items', 'POST', ship);
+  assert.equal(r.status, 200, JSON.stringify(r.body));
+  const it = r.body.items.find((i) => i.title === 'CMAU7654321');
+  assert.deepEqual([it.site, it.stage, it.pct, it.startDate, it.finishDate], ['CMA CGM', STAGES[0], 8, '2026-11-01', '2026-11-20']);
+  assert.deepEqual(it.charges, ship.charges);
+  assert.equal(it.eta, '2026-11-12');
+  assert.deepEqual(r.body.stages, STAGES);
+  assert.equal(STAGES.length, 13);
+
+  // The consignment number is unique (any case), the stage comes from the list, dates are in order, charges are complete.
+  assert.equal((await a('/p/items', 'POST', { ...ship, title: 'cmau7654321' })).body.error, 'duplicate');
+  assert.equal((await a('/p/items', 'POST', { ...ship, title: 'X1', stage: 'In progress' })).status, 400);
+  assert.equal((await a('/p/items', 'POST', { ...ship, title: 'X1', site: ' ' })).status, 400);
+  assert.equal((await a('/p/items', 'POST', { ...ship, title: ' ' })).status, 400);
+  assert.equal((await a('/p/items', 'POST', { ...ship, title: 'X1', startDate: '2026-11-20', finishDate: '2026-11-01' })).status, 400);
+  assert.equal((await a('/p/items', 'POST', { ...ship, title: 'X1', startDate: '20 Nov' })).status, 400);
+  assert.equal((await a('/p/items', 'POST', { ...ship, title: 'X1', eta: '12/11/2026' })).status, 400);
+  assert.equal((await a('/p/items', 'POST', { ...ship, title: 'X1', eta: '2026-10-30' })).status, 400);
+  assert.equal((await a('/p/items', 'POST', { ...ship, title: 'X1', charges: [{ name: 'Duty', amount: -1, currency: 'TZS' }] })).status, 400);
+  assert.equal((await a('/p/items', 'POST', { ...ship, title: 'X1', charges: [{ name: 'Duty', amount: 5, currency: 'EUR' }] })).status, 400);
+
+  // No stage is skipped: a new shipment starts at stage 1, then moves one stage at a time; going back is allowed.
+  assert.equal((await a('/p/items', 'POST', { ...ship, title: 'X2', stage: STAGES[1] })).body.error, 'stage_skipped');
+  assert.equal((await a(`/p/items/${it.no}`, 'PATCH', { ...ship, stage: STAGES[2] })).body.error, 'stage_skipped');
+  for (let i = 1; i < STAGES.length - 1; i++) {
+    r = await a(`/p/items/${it.no}`, 'PATCH', { ...ship, stage: STAGES[i] });
+    assert.equal(r.status, 200, `stage ${i + 1}`);
+  }
+  assert.equal(item((await a(`/p/items/${it.no}`, 'PATCH', { ...ship, stage: STAGES[3] })).body, it.no).stage, STAGES[3]);
+  assert.equal((await a(`/p/items/${it.no}`, 'PATCH', { ...ship, stage: STAGES[12] })).body.error, 'stage_skipped');
+  for (let i = 4; i < STAGES.length - 1; i++) await a(`/p/items/${it.no}`, 'PATCH', { ...ship, stage: STAGES[i] });
+
+  // Every field can be corrected; the stage sets the progress.
+  r = await a(`/p/items/${it.no}`, 'PATCH', { ...ship, title: 'CMAU7654322', stage: STAGES[12], charges: [] });
+  const edited = item(r.body, it.no);
+  assert.deepEqual([edited.title, edited.pct, edited.charges], ['CMAU7654322', 100, []]);
+  assert.equal((await a(`/p/items/${it.no}`, 'PATCH', { ...ship, title: 'MSKU0000001' })).body.error, 'duplicate');
+
+  // RAI reads; it cannot create, edit or delete, and the review routes are gone.
+  assert.equal((await c('/p/items', 'POST', ship)).status, 403);
+  assert.equal((await c(`/p/items/${it.no}`, 'PATCH', ship)).status, 403);
+  assert.equal((await c(`/p/items/${it.no}`, 'DELETE')).status, 403);
+  assert.equal(item((await c('/p')).body, it.no).title, 'CMAU7654322');
+  for (const path of ['decision', 'undo', 'submit', 'resubmit', 'feedback']) {
+    assert.equal((await a(`/p/items/${it.no}/${path}`, 'POST', {})).status, 404, path);
+  }
 });
 
-test('a client can reject a version: it needs a reason, can be undone, and the team resubmits', async () => {
-  db.prepare("INSERT INTO items (project_id, no, site, title, stage, pct, status, version) VALUES (?, 9, 'Kabras', 'Fence', 'Submitted', 100, 'awaiting', 1)").run(pid);
-  const c = await signIn(link.code, link.token);
+test('shipping lines: a starting list, add, rename (shipments follow), remove only when empty', async () => {
   const a = await signIn(ADMIN);
-  assert.equal((await c('/p/items/9/decision', 'POST', { decision: 'rejected', version: 1 })).status, 400);
-  assert.equal((await c('/p/items/9/decision', 'POST', { decision: 'maybe', version: 1, reason: 'x' })).body.error, 'invalid');
-  let r = await c('/p/items/9/decision', 'POST', { decision: 'rejected', version: 1, reason: 'Wrong site boundary' });
-  assert.equal(item(r.body, 9).status, 'rejected');
-  const ev = item(r.body, 9).events.at(-1);
-  assert.deepEqual([ev.kind, ev.decision, ev.text], ['decision', 'rejected', 'Wrong site boundary']);
-  assert.equal(item((await c('/p/items/9/undo', 'POST')).body, 9).status, 'awaiting');
-  await c('/p/items/9/decision', 'POST', { decision: 'rejected', version: 1, reason: 'Wrong site boundary' });
-  assert.equal((await a('/p/items/9', 'PATCH', { info: 'x', stage: 'Submitted', pct: 90 })).body.error, 'decided');
-  r = await a('/p/items/9/resubmit', 'POST', { info: 'Boundary redrawn', stage: 'Submitted', pct: 100, changeNote: 'New boundary' });
-  assert.deepEqual([item(r.body, 9).status, item(r.body, 9).version], ['awaiting', 2]);
+  const c = await signIn(link.code, link.token);
+  let r = await a('/p');
+  // The default list, with the old short "MSC" matched to its full name.
+  for (const n of ['MSC (Mediterranean Shipping Company)', 'Maersk', 'CMA CGM', 'Diamond Shipping Services (DSS)']) assert.ok(r.body.sites.includes(n), n);
+  assert.equal(item(r.body, 2).site, 'MSC (Mediterranean Shipping Company)');
+  assert.ok((await c('/p')).body.sites.includes('Ocean Network Express (ONE)'));
+  assert.equal((await c('/p')).body.lines, undefined);
+
+  r = await a('/p/lines', 'POST', { name: 'Hapag-Lloyd' });
+  const hl = r.body.lines.find((l) => l.name === 'Hapag-Lloyd');
+  assert.deepEqual([hl.count, r.body.sites.at(-1)], [0, 'Hapag-Lloyd']);
+  assert.equal((await a('/p/lines', 'POST', { name: 'hapag-lloyd' })).body.error, 'duplicate');
+  assert.equal((await a('/p/lines', 'POST', { name: ' ' })).status, 400);
+  assert.equal((await c('/p/lines', 'POST', { name: 'Evergreen' })).status, 403);
+
+  // A shipment's line must be on the list, and takes the list's spelling.
+  assert.equal((await a('/p/items', 'POST', { site: 'Evergreen', title: 'EGLV0001' })).status, 400);
+  r = await a('/p/items', 'POST', { site: 'hapag-lloyd', title: 'HLCU0001' });
+  const no = r.body.items.find((i) => i.title === 'HLCU0001').no;
+  assert.equal(item(r.body, no).site, 'Hapag-Lloyd');
+
+  // Renaming moves its shipments; removing waits until the line is empty.
+  r = await a(`/p/lines/${hl.id}`, 'PATCH', { name: 'Hapag-Lloyd AG' });
+  assert.equal(r.status, 200, JSON.stringify(r.body));
+  assert.equal(item(r.body, no).site, 'Hapag-Lloyd AG');
+  assert.equal((await a(`/p/lines/${hl.id}`, 'PATCH', { name: 'Maersk' })).body.error, 'duplicate');
+  assert.equal((await a(`/p/lines/${hl.id}`, 'DELETE')).body.error, 'in_use');
+  await a(`/p/items/${no}`, 'DELETE');
+  r = await a(`/p/lines/${hl.id}`, 'DELETE');
+  assert.equal(r.status, 200);
+  assert.ok(!r.body.sites.includes('Hapag-Lloyd AG'));
 });
 
 test('clients never see each other’s messages; the team sees both and can reply to one or all', async () => {
@@ -321,9 +373,8 @@ test('the team can clear an inbox thread and undo it without deleting client his
   assert.equal(r.body.chat.resetAvailable, false);
 });
 
-test('unread: messages until the conversation is read; decisions until the item is opened', async () => {
+test('unread: messages until the conversation is read', async () => {
   const a = createClientLink(db, pid, { label: 'Unread A' });
-  db.prepare("INSERT INTO items (project_id, no, site, title, status, version) VALUES (?, 51, 'Kabras', 'Unread test', 'awaiting', 1)").run(pid);
   const ca = await signIn(a.code, a.token);
   const team = await signIn(ADMIN);
   await ca('/p/chat/messages', 'POST', { text: 'One' });
@@ -335,23 +386,6 @@ test('unread: messages until the conversation is read; decisions until the item 
   await team('/p/chat/messages', 'POST', { text: 'Reply', to: a.id });
   assert.equal((await ca('/p')).body.chat.unread, 1);
   assert.equal((await ca('/p/chat/read', 'POST')).body.chat.unread, 0);
-  // A decision is unread for the team on the item until the item is opened.
-  await ca('/p/items/51/decision', 'POST', { decision: 'approved', version: 1 });
-  assert.equal(item((await team('/p')).body, 51).unread, 1);
-  assert.equal(item((await team('/p/items/51/read', 'POST')).body, 51).unread, 0);
-});
-
-test('another client sees a decision only as an outcome and cannot undo it', async () => {
-  const a = createClientLink(db, pid, { label: 'Decider' });
-  const b = createClientLink(db, pid, { label: 'Bystander' });
-  db.prepare("INSERT INTO items (project_id, no, site, title, status, version) VALUES (?, 52, 'Kabras', 'Decision test', 'awaiting', 1)").run(pid);
-  const ca = await signIn(a.code, a.token);
-  const cb = await signIn(b.code, b.token);
-  await ca('/p/items/52/decision', 'POST', { decision: 'changes', version: 1, reason: 'Private reason' });
-  const seen = item((await cb('/p')).body, 52).events.find((e) => e.kind === 'decision');
-  assert.deepEqual([seen.other, seen.text, seen.decision], [true, '', 'changes']);
-  assert.equal((await cb('/p/items/52/undo', 'POST')).body.error, 'not_yours');
-  assert.equal((await ca('/p/items/52/undo', 'POST')).status, 200);
 });
 
 test('the live stream announces a change without carrying any data', async () => {
@@ -495,70 +529,19 @@ test('revoking a link while its page is open does not take the server down', asy
   ctrl.abort();
 });
 
-test('client feedback: notes, links and files, private to that client and the team', async () => {
-  const other = createClientLink(db, pid, { label: 'Nzoia team' });
-  const cookieOf = async (code, token) => {
-    const r = await fetch(`${url}/api/auth/login`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ code, token }) });
-    return r.headers.get('set-cookie').split(';')[0];
-  };
-  const c = await signIn(link.code, link.token);
-  const o = await signIn(other.code, other.token);
-  const a = await signIn(ADMIN);
-
-  // Notes are required; links must be web links, and a bare domain gets https.
-  assert.equal((await c('/p/items/2/feedback', 'POST', { text: ' ', links: [] })).status, 400);
-  assert.equal((await c('/p/items/2/feedback', 'POST', { text: 'x', links: ['javascript:alert(1)'] })).status, 400);
-  assert.equal((await a('/p/items/2/feedback', 'POST', { text: 'x' })).status, 403);
-  let r = await c('/p/items/2/feedback', 'POST', { text: 'Use the north gate for deliveries.', links: ['example.com/plan', 'https://example.com/plan'] });
-  assert.equal(r.status, 200);
-  const fb = item(r.body, 2).feedback.at(-1);
-  assert.deepEqual([fb.text, fb.links, fb.mine], ['Use the north gate for deliveries.', ['https://example.com/plan'], true]);
-
-  // A file on the feedback: the client and the team open it, another client cannot.
-  const cookie = await cookieOf(link.code, link.token);
-  const up = await fetch(`${url}/api/p/items/2/feedback/${fb.id}/files`, {
-    method: 'POST', headers: { cookie, 'content-type': 'application/octet-stream', 'x-file-name': 'gate.png', 'x-file-type': 'image/png' }, body: Buffer.from('png')
-  });
-  assert.equal(up.status, 200);
-  const file = item(await up.json(), 2).feedback.at(-1).files[0];
-  assert.equal(file.name, 'gate.png');
-  assert.equal(item((await c('/p')).body, 2).files.some((f) => f.id === file.id), false, 'feedback files stay out of the review files');
-  const get = async (ck) => (await fetch(`${url}/api/p/files/${file.id}`, { headers: { cookie: ck } })).status;
-  assert.equal(await get(cookie), 200);
-  assert.equal(await get(await cookieOf(ADMIN)), 200);
-  assert.equal(await get(await cookieOf(other.code, other.token)), 404);
-
-  // The other client sees none of it; the team sees it labelled, as unread until opened.
-  assert.deepEqual(item((await o('/p')).body, 2).feedback, []);
-  const seen = item((await a('/p')).body, 2);
-  assert.equal(seen.feedback.at(-1).from, 'Kabras team');
-  assert.equal(seen.feedbackUnread, 1);
-  assert.equal(item((await a('/p/items/2/read', 'POST', { scope: 'feedback' })).body, 2).feedbackUnread, 0);
-  assert.equal((await a(`/p/items/2/files/${file.id}`, 'DELETE')).status, 404);
-
-  // Only its author removes it, and its files go with it.
-  assert.equal((await o(`/p/items/2/feedback/${fb.id}`, 'DELETE')).status, 404);
-  r = await c(`/p/items/2/feedback/${fb.id}`, 'DELETE');
-  assert.equal(item(r.body, 2).feedback.length, 0);
-  assert.equal(await get(cookie), 404);
-});
-
-test('the team reads each client’s chat on its own; feedback has its own unread', async () => {
+test('the team reads each client’s chat on its own', async () => {
   const A = createClientLink(db, pid, { label: 'Chat A' });
   const B = createClientLink(db, pid, { label: 'Chat B' });
-  db.prepare("INSERT INTO items (project_id, no, site, title, status, version) VALUES (?, 61, 'Kabras', 'Chat test', 'awaiting', 1)").run(pid);
   const ca = await signIn(A.code, A.token);
   const cb = await signIn(B.code, B.token);
   const team = await signIn(ADMIN);
   await ca('/p/chat/messages', 'POST', { text: 'From A' });
   await cb('/p/chat/messages', 'POST', { text: 'From B' });
-  await cb('/p/items/61/feedback', 'POST', { text: 'Feedback from B' });
   let snap = (await team('/p')).body;
-  assert.deepEqual([snap.chat.threadUnread[A.id], snap.chat.threadUnread[B.id], item(snap, 61).feedbackUnread], [1, 1, 1]);
+  assert.deepEqual([snap.chat.threadUnread[A.id], snap.chat.threadUnread[B.id]], [1, 1]);
   assert.equal((await team('/p/chat/read', 'POST', {})).status, 400);
   snap = (await team('/p/chat/read', 'POST', { thread: A.id })).body;
-  assert.deepEqual([snap.chat.threadUnread[A.id], snap.chat.threadUnread[B.id], item(snap, 61).feedbackUnread], [undefined, 1, 1]);
-  assert.equal(item((await team('/p/items/61/read', 'POST', { scope: 'feedback' })).body, 61).feedbackUnread, 0);
+  assert.deepEqual([snap.chat.threadUnread[A.id], snap.chat.threadUnread[B.id]], [undefined, 1]);
 });
 
 test('one message to several clients: each gets a private copy, files travel with it', async () => {

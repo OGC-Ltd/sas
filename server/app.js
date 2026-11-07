@@ -3,9 +3,28 @@ import { existsSync, mkdirSync, mkdtempSync, unlinkSync, writeFileSync } from 'n
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
-import { tx, createClientLink, newCode, normaliseCode, linkStatus, adminDigits, DAY, DEFAULT_DAYS } from './db.js';
+import { tx, createClientLink, newCode, normaliseCode, linkStatus, adminDigits, DAY, DEFAULT_DAYS, projectLines } from './db.js';
 
-export const STAGES = ['In progress', 'Testing', 'Ready to submit', 'Submitted', 'Complete'];
+// The shipment stages SAS Logistics reports on, in order. Fixed: SAS picks one per
+// shipment and cannot rename them. A shipment's progress is its place in this list.
+export const STAGES = [
+  'Origin Loading & Port Handling',
+  'Export Customs Clearance',
+  'Vessel Departure',
+  'Ocean Transit (Main Carriage)',
+  'Receiving',
+  'Manifest Submission',
+  'Document Submission',
+  'Verification & Inspection',
+  'Tax Assessment',
+  'Payment of Duties & Fees',
+  'Customs Release Order',
+  'Delivery Order & Port Clearance',
+  'Final Port Exit & Destination Transit'
+];
+export const CURRENCIES = ['TZS', 'USD'];
+const MAX_CHARGES = 30;
+const stagePct = (s) => Math.round(((STAGES.indexOf(s) + 1) / STAGES.length) * 100);
 const MAX_TEXT = 4000;
 const ITEM_UNDO_MS = 30 * 1000;
 const COOKIE = 'pm_sid';
@@ -16,14 +35,9 @@ const SESSION_MAX_AGE = 400 * 24 * 60 * 60;
 const LOCK_MS = 15 * 60 * 1000;
 const MAX_LINK_FAILS = 5;
 const MAX_IP_FAILS = 10;
-// The client's three outcomes on a submitted version.
-const DECIDED = new Set(['approved', 'changes', 'rejected']);
 // Attachments: up to 25 MB each and 30 per item.
 const MAX_FILE = 25 * 1024 * 1024;
 const MAX_FILES = 30;
-// Client feedback: a few links and files per entry, each link a plain http(s) URL.
-const MAX_FEEDBACK_FILES = 10;
-const MAX_FEEDBACK_LINKS = 10;
 // Chat: up to 10 files on one message, and one message reaches at most 200 clients.
 const MAX_CHAT_FILES = 10;
 const MAX_RECIPIENTS = 200;
@@ -71,8 +85,9 @@ function purgeExpiredItems(db, filesDir) {
       db.prepare('DELETE FROM files WHERE item_id = ?').run(id);
       db.prepare('DELETE FROM feedback WHERE item_id = ?').run(id);
       // Keep the item number reserved, but erase the item and its review data.
-      db.prepare(`UPDATE items SET title = '', site = '', info = '', stage = 'In progress',
-                  pct = 0, status = 'draft', version = 0, submitted_at = NULL, change_note = ''
+      db.prepare(`UPDATE items SET title = '', site = '', info = '', stage = '',
+                  pct = 0, status = 'draft', version = 0, submitted_at = NULL, change_note = '',
+                  start_date = NULL, finish_date = NULL, eta = NULL, charges = '[]'
                   WHERE id = ?`).run(id);
     });
   }
@@ -84,20 +99,38 @@ const text = (v, field, { required = true, max = MAX_TEXT } = {}) => {
   if (s.length > max) throw new HttpError(400, 'invalid', `${field} is too long`);
   return s;
 };
-const pct = (v) => {
-  const n = Number(v);
-  if (!Number.isFinite(n) || n < 0 || n > 100) throw new HttpError(400, 'invalid', 'Work estimate must be 0–100');
-  return Math.round(n);
-};
 const stage = (v) => {
-  if (!STAGES.includes(v)) throw new HttpError(400, 'invalid', 'Unknown work stage');
+  if (!STAGES.includes(v)) throw new HttpError(400, 'invalid', 'Pick a stage from the list');
   return v;
+};
+// A calendar day, YYYY-MM-DD, or nothing.
+const day = (v, field) => {
+  if (v === undefined || v === null || v === '') return null;
+  if (typeof v !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(v) || Number.isNaN(Date.parse(`${v}T00:00:00Z`))) {
+    throw new HttpError(400, 'invalid', `${field} must be a date`);
+  }
+  return v;
+};
+// Taxes and charges due on a shipment: a name, an amount and its currency. Information
+// only; nothing is paid through the platform.
+const charges = (v) => {
+  if (v === undefined || v === null) return [];
+  if (!Array.isArray(v)) throw new HttpError(400, 'invalid', 'Charges must be a list');
+  if (v.length > MAX_CHARGES) throw new HttpError(400, 'invalid', `Add up to ${MAX_CHARGES} charges`);
+  return v.map((c) => {
+    const name = text(c?.name, 'Charge name', { max: 120 });
+    const amount = Number(c?.amount);
+    if (!Number.isFinite(amount) || amount < 0 || amount > 1e13) throw new HttpError(400, 'invalid', `Enter an amount for ${name}`);
+    const currency = CURRENCIES.includes(c?.currency) ? c.currency : null;
+    if (!currency) throw new HttpError(400, 'invalid', `Pick TZS or USD for ${name}`);
+    return { name, amount: Math.round(amount * 100) / 100, currency };
+  });
 };
 
 function itemRow(r) {
   return {
     no: r.no, site: r.site, title: r.title, info: r.info, stage: r.stage, pct: r.pct,
-    status: r.status, version: r.version, submittedAt: r.submitted_at, changeNote: r.change_note,
+    startDate: r.start_date, finishDate: r.finish_date, eta: r.eta, charges: JSON.parse(r.charges || '[]'),
     createdAt: r.created_at, updatedAt: r.updated_at
   };
 }
@@ -125,25 +158,6 @@ function eventFor(e, role, linkId) {
   if (e.kind === 'decision') return { ...row, text: '', other: true };
   return null;
 }
-// The links on a feedback entry: http(s) only, so nothing typed can become a script URL.
-function feedbackLinks(v) {
-  if (v === undefined || v === null) return [];
-  if (!Array.isArray(v)) throw new HttpError(400, 'invalid', 'Links must be a list');
-  const out = [];
-  for (const raw of v) {
-    const s = typeof raw === 'string' ? raw.trim() : '';
-    if (!s) continue;
-    let u;
-    try { u = new URL(/^[a-z][a-z0-9+.-]*:/i.test(s) ? s : `https://${s}`); } catch { u = null; }
-    if (!u || (u.protocol !== 'https:' && u.protocol !== 'http:') || !u.hostname.includes('.') || s.length > 500) {
-      throw new HttpError(400, 'invalid', `${s.slice(0, 60)} is not a web link`);
-    }
-    if (!out.includes(u.href)) out.push(u.href);
-  }
-  if (out.length > MAX_FEEDBACK_LINKS) throw new HttpError(400, 'invalid', `Add up to ${MAX_FEEDBACK_LINKS} links`);
-  return out;
-}
-
 // Messages this viewer may see, with their files, and what is unread. A client sees
 // their own conversation and messages to every client. The team sees everything; a
 // message sent to several clients is one row per client, tied by batch, and unread is
@@ -234,13 +248,16 @@ export function snapshot(db, projectId, role, linkId = null) {
     // New feedback counts as unread for the team, like a new message.
     if (role === 'admin' && fb.id > readFeedback(fb.item_id)) feedbackUnread[fb.no] = (feedbackUnread[fb.no] || 0) + 1;
   }
-  const sites = [];
+  // Every shipping line on the list, with or without shipments.
+  const lines = projectLines(db, projectId);
+  const sites = lines.map((l) => l.name);
   for (const i of items) if (!sites.includes(i.site)) sites.push(i.site);
   const out = {
     role,
     project: { title: project.title, updateLabel: project.update_label, sourceNote: project.source_note },
     sites,
     stages: STAGES,
+    currencies: CURRENCIES,
     items: items.map((r) => ({
       ...itemRow(r), unread: unread[r.no] || 0, events: byNo[r.no] || [], files: files[r.id] || [], feedback: feedback[r.no] || [],
       ...(role === 'admin' ? { feedbackUnread: feedbackUnread[r.no] || 0 } : {})
@@ -248,6 +265,7 @@ export function snapshot(db, projectId, role, linkId = null) {
     chat: chatFor(db, projectId, role, linkId)
   };
   if (role === 'admin') {
+    out.lines = lines.map((l) => ({ id: l.id, name: l.name, count: items.filter((i) => i.site === l.name).length }));
     out.links = db.prepare("SELECT * FROM links WHERE project_id = ? AND role = 'client' ORDER BY id DESC")
       .all(projectId).map(linkRow);
     out.deletedItems = db.prepare(`SELECT no, title, site, deleted_at AS deletedAt,
@@ -295,8 +313,8 @@ function limiter() {
 }
 
 const LINK_ENDED = {
-  expired: 'This link has expired. Ask the project team to extend it.',
-  revoked: 'This link has been turned off. Ask the project team for a new one.'
+  expired: 'This link has expired. Ask SAS Logistics to extend it.',
+  revoked: 'This link has been turned off. Ask SAS Logistics for a new one.'
 };
 
 export function createApp(db, { webDist, filesDir = mkdtempSync(join(tmpdir(), 'pm-files-')), secureCookies = process.env.COOKIE_SECURE === '1' } = {}) {
@@ -415,12 +433,12 @@ export function createApp(db, { webDist, filesDir = mkdtempSync(join(tmpdir(), '
       }
       if (!token) {
         limits.fail(ipKey, MAX_IP_FAILS);
-        throw new HttpError(401, 'need_link', 'That code didn’t work. Clients: open the link your project team sent you, then enter its code.');
+        throw new HttpError(401, 'need_link', 'That code didn’t work. RAI: open the link SAS Logistics sent you, then enter its code.');
       }
       const link = db.prepare("SELECT * FROM links WHERE token = ? AND role = 'client'").get(token);
       if (!link) {
         limits.fail(ipKey, MAX_IP_FAILS);
-        throw new HttpError(404, 'link_inactive', 'This link isn’t recognised. Ask the project team for your current link.');
+        throw new HttpError(404, 'link_inactive', 'This link isn’t recognised. Ask SAS Logistics for your current link.');
       }
       if (!same(code, link.code || '')) {
         limits.fail(ipKey, MAX_IP_FAILS);
@@ -568,7 +586,7 @@ export function createApp(db, { webDist, filesDir = mkdtempSync(join(tmpdir(), '
   const findItem = (req) => {
     const no = Number(req.params.no);
     const it = Number.isInteger(no) && db.prepare('SELECT * FROM items WHERE project_id = ? AND no = ? AND deleted_at IS NULL').get(req.projectId, no);
-    if (!it) throw new HttpError(404, 'not_found', 'Item not found');
+    if (!it) throw new HttpError(404, 'not_found', 'Shipment not found');
     return it;
   };
   const touch = (id, fields) => {
@@ -577,9 +595,6 @@ export function createApp(db, { webDist, filesDir = mkdtempSync(join(tmpdir(), '
                 updated_at = strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id = ?`).run(...keys.map((k) => fields[k]), id);
   };
   const markItemUpdated = (id) => db.prepare("UPDATE items SET updated_at = strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id = ?").run(id);
-  const addEvent = (it, kind, author, { decision = null, body = '', version = it.version, linkId = null } = {}) =>
-    db.prepare('INSERT INTO events (item_id, version, kind, author, decision, text, link_id) VALUES (?, ?, ?, ?, ?, ?, ?)')
-      .run(it.id, version, kind, author, decision, body, linkId);
   const respond = (req, res) => res.json(snapshot(db, req.projectId, req.role, req.linkId));
   const handle = (fn) => (req, res, next) => {
     try {
@@ -730,44 +745,85 @@ export function createApp(db, { webDist, filesDir = mkdtempSync(join(tmpdir(), '
     }
   });
 
-  // ---- client ----
-  api.post('/items/:no/decision', only('client'), handle((req) => {
-    const it = findItem(req);
-    if (it.status !== 'awaiting') throw new HttpError(409, 'not_awaiting', 'This item is not waiting for a decision');
-    if (Number(req.body.version) !== it.version) {
-      throw new HttpError(409, 'stale_version', 'A newer version was submitted. Review it before deciding.');
+  // ---- shipments (SAS team) ----
+  // A shipment is an item: site = shipping line, title = consignment number (typed by
+  // SAS, unique among live shipments), info = status update for the client.
+  // No stage is skipped: a new shipment starts at stage 1, and an edit moves it at most
+  // one stage forward. Going back (to correct a mistake) is allowed.
+  const shipment = (b, projectId, exceptId = 0, prevStage = null) => {
+    const consignment = text(b.title, 'Consignment number', { max: 60 });
+    const clash = db.prepare(`SELECT no FROM items WHERE project_id = ? AND deleted_at IS NULL AND id != ?
+                              AND lower(title) = lower(?)`).get(projectId, exceptId, consignment);
+    if (clash) throw new HttpError(409, 'duplicate', `Consignment ${consignment} is already on the tracker`);
+    const st = stage(b.stage ?? STAGES[0]);
+    const from = prevStage == null ? -1 : Math.max(0, STAGES.indexOf(prevStage));
+    if (STAGES.indexOf(st) > from + 1) {
+      throw new HttpError(400, 'stage_skipped', prevStage == null
+        ? `A new shipment starts at stage 1, ${STAGES[0]}`
+        : `Finish stage ${from + 1}, ${STAGES[from]}, first: the next stage is ${STAGES[from + 1]}`);
     }
-    const decision = req.body.decision;
-    if (!DECIDED.has(decision)) throw new HttpError(400, 'invalid', 'Unknown decision');
-    // Saying no always comes with a reason the team can act on.
-    const body = decision === 'approved' ? text(req.body.reason, 'Note', { required: false }) : text(req.body.reason, 'Reason');
-    addEvent(it, 'decision', 'client', { decision, body, linkId: req.linkId });
-    touch(it.id, { status: decision });
+    const start = day(b.startDate, 'Start date');
+    const finish = day(b.finishDate, 'Finish date');
+    if (start && finish && finish < start) throw new HttpError(400, 'invalid', 'The finish date is before the start date');
+    const eta = day(b.eta, 'ETA');
+    if (start && eta && eta < start) throw new HttpError(400, 'invalid', 'The ETA is before the start date');
+    return {
+      site: lineName(projectId, b.site), title: consignment,
+      info: text(b.info, 'Status', { required: false }), stage: st, pct: stagePct(st),
+      start_date: start, finish_date: finish, eta, charges: JSON.stringify(charges(b.charges))
+    };
+  };
+
+  // ---- shipping lines (SAS team) ----
+  // A shipment's line must be on the list; it is stored with the list's spelling.
+  const lineName = (projectId, v) => {
+    const name = text(v, 'Shipping line', { max: 120 });
+    const hit = projectLines(db, projectId).find((l) => l.name.toLowerCase() === name.toLowerCase());
+    if (!hit) throw new HttpError(400, 'invalid', `${name} is not on the shipping line list. Add it first.`);
+    return hit.name;
+  };
+  const lineClash = (projectId, name, exceptId = 0) => {
+    if (projectLines(db, projectId).some((l) => l.id !== exceptId && l.name.toLowerCase() === name.toLowerCase())) {
+      throw new HttpError(409, 'duplicate', `${name} is already on the list`);
+    }
+  };
+  const findLine = (req) => {
+    const line = projectLines(db, req.projectId).find((l) => l.id === Number(req.params.id));
+    if (!line) throw new HttpError(404, 'not_found', 'Shipping line not found');
+    return line;
+  };
+
+  api.post('/lines', only('admin'), handle((req) => {
+    const name = text(req.body.name, 'Shipping line', { max: 120 });
+    lineClash(req.projectId, name);
+    db.prepare('INSERT INTO shipping_lines (project_id, name) VALUES (?, ?)').run(req.projectId, name);
   }));
 
-  // Undo only reaches the decision on the current version, before the team resubmits.
-  api.post('/items/:no/undo', only('client'), handle((req) => {
-    const it = findItem(req);
-    if (!DECIDED.has(it.status)) throw new HttpError(409, 'nothing_to_undo', 'Nothing to undo');
-    const last = db.prepare(`SELECT id, link_id FROM events WHERE item_id = ? AND version = ? AND kind = 'decision' AND undone = 0
-                             ORDER BY id DESC LIMIT 1`).get(it.id, it.version);
-    if (last && last.link_id !== req.linkId) {
-      throw new HttpError(403, 'not_yours', 'Another client made this decision, so only they can undo it.');
-    }
-    if (last) db.prepare('UPDATE events SET undone = 1 WHERE id = ?').run(last.id);
-    touch(it.id, { status: 'awaiting' });
+  // Renaming a line renames it on every shipment too.
+  api.patch('/lines/:id', only('admin'), handle((req) => {
+    const line = findLine(req);
+    const name = text(req.body.name, 'Shipping line', { max: 120 });
+    lineClash(req.projectId, name, line.id);
+    // handle() already runs this in one transaction.
+    db.prepare('UPDATE shipping_lines SET name = ? WHERE id = ?').run(name, line.id);
+    db.prepare('UPDATE items SET site = ? WHERE project_id = ? AND site = ?').run(name, req.projectId, line.name);
   }));
 
-  // ---- admin ----
+  // A line can be removed only once no shipment is on it.
+  api.delete('/lines/:id', only('admin'), handle((req) => {
+    const line = findLine(req);
+    const n = db.prepare('SELECT COUNT(*) AS n FROM items WHERE project_id = ? AND deleted_at IS NULL AND site = ?').get(req.projectId, line.name).n;
+    if (n) throw new HttpError(409, 'in_use', `${line.name} still has ${n === 1 ? '1 shipment' : `${n} shipments`}. Move or delete them first.`);
+    db.prepare('DELETE FROM shipping_lines WHERE id = ?').run(line.id);
+  }));
+
   api.post('/items', only('admin'), handle((req) => {
     const next = db.prepare('SELECT COALESCE(MAX(no), 0) + 1 AS n FROM items WHERE project_id = ?').get(req.projectId).n;
     const now = new Date().toISOString();
-    db.prepare(`INSERT INTO items (project_id, no, site, title, info, stage, pct, created_at, updated_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(
-      req.projectId, next,
-      text(req.body.site, 'Site', { max: 120 }), text(req.body.title, 'Title', { max: 300 }),
-      text(req.body.info, 'Update', { required: false }),
-      stage(req.body.stage ?? 'In progress'), pct(req.body.pct ?? 0), now, now
+    const s = shipment(req.body, req.projectId);
+    db.prepare(`INSERT INTO items (project_id, no, site, title, info, stage, pct, start_date, finish_date, eta, charges, created_at, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(
+      req.projectId, next, s.site, s.title, s.info, s.stage, s.pct, s.start_date, s.finish_date, s.eta, s.charges, now, now
     );
   }));
 
@@ -786,76 +842,14 @@ export function createApp(db, { webDist, filesDir = mkdtempSync(join(tmpdir(), '
     db.prepare("UPDATE items SET deleted_at = NULL, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id = ?").run(it.id);
   }));
 
-  const fields = (b) => ({ info: text(b.info, 'Update', { required: false }), stage: stage(b.stage), pct: pct(b.pct) });
-
-  // Plain saves are for drafts and items the client is still reviewing.
-  // A decided item only changes by going back to the client as a new version.
+  // Every field of a shipment can be corrected, the consignment number included.
   api.patch('/items/:no', only('admin'), handle((req) => {
     const it = findItem(req);
-    if (DECIDED.has(it.status)) {
-      throw new HttpError(409, 'decided', 'The client has decided on this version. Resubmit to change it.');
-    }
-    touch(it.id, fields(req.body));
-  }));
-
-  api.post('/items/:no/submit', only('admin'), handle((req) => {
-    const it = findItem(req);
-    if (it.status !== 'draft') throw new HttpError(409, 'already_submitted', 'Already submitted');
-    const f = fields({ ...req.body, stage: 'Submitted' });
-    touch(it.id, { ...f, status: 'awaiting', version: 1, submitted_at: new Date().toISOString(), change_note: '' });
-    addEvent(it, 'submitted', 'team', { version: 1 });
-  }));
-
-  api.post('/items/:no/resubmit', only('admin'), handle((req) => {
-    const it = findItem(req);
-    if (!DECIDED.has(it.status)) {
-      throw new HttpError(409, 'not_decided', 'Only a decided item can go back as a new version');
-    }
-    const version = it.version + 1;
-    const note = text(req.body.changeNote, 'What changed', { required: false });
-    touch(it.id, { ...fields(req.body), status: 'awaiting', version, submitted_at: new Date().toISOString(), change_note: note });
-    addEvent(it, 'submitted', 'team', { version, body: note });
+    touch(it.id, shipment(req.body, req.projectId, it.id, it.stage));
   }));
 
   // ---- files ----
-  // The team attaches files to an item; everyone who can see the item can open them.
-  // ---- client feedback ----
-  // Notes and recommendations, apart from the conversation. A client writes, reads and
-  // removes only their own; the team reads everyone's. Files follow the entry.
-  const findFeedback = (req, it) => {
-    const id = Number(req.params.id);
-    const fb = Number.isInteger(id) && db.prepare('SELECT * FROM feedback WHERE id = ? AND item_id = ?').get(id, it.id);
-    if (!fb || (req.role === 'client' && fb.link_id !== req.linkId)) throw new HttpError(404, 'not_found', 'Feedback not found');
-    return fb;
-  };
-
-  api.post('/items/:no/feedback', only('client'), handle((req) => {
-    const it = findItem(req);
-    const body = text(req.body.text, 'Feedback');
-    const links = feedbackLinks(req.body.links);
-    db.prepare('INSERT INTO feedback (item_id, link_id, version, text, links) VALUES (?, ?, ?, ?, ?)')
-      .run(it.id, req.linkId, it.version, body, JSON.stringify(links));
-    markItemUpdated(it.id);
-  }));
-
-  api.delete('/items/:no/feedback/:id', only('client'), (req, res, next) => {
-    try {
-      const fb = findFeedback(req, findItem(req));
-      const gone = db.prepare('SELECT stored FROM files WHERE feedback_id = ?').all(fb.id);
-      tx(db, () => {
-        db.prepare('DELETE FROM files WHERE feedback_id = ?').run(fb.id);
-        db.prepare('DELETE FROM feedback WHERE id = ?').run(fb.id);
-        markItemUpdated(fb.item_id);
-      });
-      for (const f of gone) try { unlinkSync(join(filesDir, f.stored)); } catch { /* already gone */ }
-      notify(req.projectId);
-      respond(req, res);
-    } catch (e) {
-      next(e);
-    }
-  });
-
-  // One raw file into an item (the team's review files) or into a client's feedback entry.
+  // The SAS team attaches documents to a shipment; the client can open or download them.
   // The name, type and bytes of a raw upload. Nothing typed ever becomes a path.
   const rawFile = (req) => {
     let name;
@@ -868,23 +862,16 @@ export function createApp(db, { webDist, filesDir = mkdtempSync(join(tmpdir(), '
     const type = /^[a-z0-9.+-]+\/[a-z0-9.+-]+$/.test(declared) ? declared : 'application/octet-stream';
     return { name, type, body };
   };
-  // kind: 'item' or 'feedback'.
-  const saveUpload = (req, res, next, kind) => {
+  const saveUpload = (req, res, next) => {
     let stored = null;
     try {
       const it = findItem(req);
-      const fb = kind === 'feedback' ? findFeedback(req, it) : null;
       const { name, type, body } = rawFile(req);
-      if (fb) {      } else if (fb) {
-        const count = db.prepare('SELECT COUNT(*) AS n FROM files WHERE feedback_id = ?').get(fb.id).n;
-        if (count >= MAX_FEEDBACK_FILES) throw new HttpError(409, 'too_many_files', `Feedback can hold ${MAX_FEEDBACK_FILES} files.`);
-      } else {
-        const count = db.prepare('SELECT COUNT(*) AS n FROM files WHERE item_id = ? AND feedback_id IS NULL').get(it.id).n;
-        if (count >= MAX_FILES) throw new HttpError(409, 'too_many_files', `An item can hold ${MAX_FILES} files. Remove one first.`);
-      }
+      const count = db.prepare('SELECT COUNT(*) AS n FROM files WHERE item_id = ? AND feedback_id IS NULL').get(it.id).n;
+      if (count >= MAX_FILES) throw new HttpError(409, 'too_many_files', `A shipment can hold ${MAX_FILES} files. Remove one first.`);
       stored = randomBytes(16).toString('hex');
       writeFileSync(join(filesDir, stored), body);
-      db.prepare('INSERT INTO files (item_id, name, type, size, stored, feedback_id) VALUES (?, ?, ?, ?, ?, ?)').run(it.id, name, type, body.length, stored, fb?.id ?? null);
+      db.prepare('INSERT INTO files (item_id, name, type, size, stored) VALUES (?, ?, ?, ?, ?)').run(it.id, name, type, body.length, stored);
       markItemUpdated(it.id);
       stored = null;
       notify(req.projectId);
@@ -895,8 +882,7 @@ export function createApp(db, { webDist, filesDir = mkdtempSync(join(tmpdir(), '
     }
   };
   const raw = express.raw({ type: () => true, limit: MAX_FILE });
-  api.post('/items/:no/files', only('admin'), raw, (req, res, next) => saveUpload(req, res, next, 'item'));
-  api.post('/items/:no/feedback/:id/files', only('client'), raw, (req, res, next) => saveUpload(req, res, next, 'feedback'));
+  api.post('/items/:no/files', only('admin'), raw, saveUpload);
   // A message file goes up before its message, staged: only its uploader sees it. It
   // answers with the file alone and tells nobody.
   api.post('/chat/files', raw, (req, res, next) => {

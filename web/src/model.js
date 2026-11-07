@@ -1,64 +1,60 @@
-// Derivations shared by the client and admin views. Both read the same snapshot.
+// Derivations shared by the RAI (client) and SAS (team) views. Both read the same snapshot.
+// A shipment is an item: site = shipping line, title = consignment number, info = status.
 
-export const STAGE_COLORS = [
-  ['Complete', 'var(--st-complete)'],
-  ['Testing', 'var(--st-testing)'],
-  ['Ready to submit', 'var(--st-ready)'],
-  ['In progress', 'var(--st-progress)'],
-  ['Awaiting client', 'var(--st-awaiting)'],
-  ['Client decided', 'var(--accent)']
-];
-
-export const avg = (items) => (items.length ? Math.round(items.reduce((a, i) => a + i.pct, 0) / items.length) : 0);
 export const pad2 = (n) => String(n).padStart(2, '0');
 export const plural = (n, one, many = one + 's') => `${n} ${n === 1 ? one : many}`;
-export const isSubmitted = (it) => it.version > 0;
+export const avg = (items) => (items.length ? Math.round(items.reduce((a, i) => a + i.pct, 0) / items.length) : 0);
 
-// Where an item sits on the "work status" bar: review state wins over work stage.
-export function bucketOf(it) {
-  if (it.status === 'awaiting') return 'Awaiting client';
-  if (it.status === 'approved' || it.status === 'changes' || it.status === 'rejected') return 'Client decided';
-  return ['Complete', 'Testing', 'Ready to submit'].includes(it.stage) ? it.stage : 'In progress';
+// The 13 stages fall into four phases, used for the overview tiles, the status bar and the tabs.
+export const PHASES = [
+  { key: 'origin', label: 'At origin', note: 'Loading, export clearance, departure', from: 0, to: 2, color: 'var(--ph-origin)' },
+  { key: 'transit', label: 'On the water', note: 'Ocean transit', from: 3, to: 3, color: 'var(--ph-transit)' },
+  { key: 'clearance', label: 'Port & customs', note: 'Receiving to delivery order', from: 4, to: 11, color: 'var(--ph-clearance)' },
+  { key: 'exit', label: 'Final exit', note: 'Leaving port for destination', from: 12, to: 12, color: 'var(--ph-exit)' }
+];
+export const stageIndex = (stages, it) => Math.max(0, stages.indexOf(it.stage));
+export const phaseOf = (stages, it) => {
+  const i = stageIndex(stages, it);
+  return PHASES.find((p) => i >= p.from && i <= p.to) || PHASES[0];
+};
+export const stepLabel = (stages, it) => `Stage ${stageIndex(stages, it) + 1} of ${stages.length}`;
+
+// Past its finish date and not yet at the last stage.
+export function isOverdue(stages, it, now = new Date()) {
+  if (!it.finishDate || stageIndex(stages, it) >= stages.length - 1) return false;
+  return it.finishDate < isoDay(now);
 }
+export const isoDay = (d) => `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`;
 
-export function overview(items, labels = {}) {
-  const counts = {};
-  for (const it of items) {
-    const k = bucketOf(it);
-    counts[k] = (counts[k] || 0) + 1;
-  }
-  const n = (k) => counts[k] || 0;
-  const name = (k) => labels[k] || k;
-  const total = items.length;
-  const segs = STAGE_COLORS.filter(([k]) => counts[k]).map(([k, color]) => ({ key: k, label: name(k), count: counts[k], color }));
+export function overview(stages, items) {
+  const counts = Object.fromEntries(PHASES.map((p) => [p.key, 0]));
+  for (const it of items) counts[phaseOf(stages, it).key] += 1;
   return {
-    total,
+    total: items.length,
     pct: avg(items),
-    segs,
-    complete: n('Complete'),
-    active: n('Testing') + n('Ready to submit') + n('In progress'),
-    activeNote: `${n('Testing')} testing · ${n('Ready to submit')} ready · ${n('In progress')} in progress`,
-    awaiting: n('Awaiting client'),
-    awaitingLabel: name('Awaiting client')
+    overdue: items.filter((it) => isOverdue(stages, it)).length,
+    phases: PHASES.map((p) => ({ ...p, count: counts[p.key] })),
+    segs: PHASES.filter((p) => counts[p.key]).map((p) => ({ key: p.key, label: p.label, count: counts[p.key], color: p.color }))
   };
 }
 
-export function siteStats(items, sites) {
-  return sites.map((site) => {
-    const its = items.filter((i) => i.site === site);
-    return { site, items: its, pct: avg(its), done: its.filter((i) => i.pct === 100).length, total: its.length };
+// One group per shipping line, in the order lines first appear.
+export function lineStats(items, lines) {
+  return lines.map((line) => {
+    const its = items.filter((i) => i.site === line);
+    return { site: line, items: its, pct: avg(its), total: its.length, charges: chargeTotals(its) };
   });
 }
 
-// Decisions that still stand (an undo leaves the row for audit but retracts it).
-export const liveEvents = (it) => it.events.filter((e) => !e.undone);
-
-export function latestChangeRequest(it) {
-  const d = liveEvents(it).filter((e) => e.kind === 'decision' && e.version === it.version);
-  const last = d[d.length - 1];
-  // A change request or a rejection: both carry the client's reason.
-  return last && last.decision !== 'approved' ? last : null;
+// Taxes and charges due, summed per currency: [['TZS', 123], ['USD', 45]].
+export function chargeTotals(items) {
+  const sum = {};
+  for (const it of items) for (const c of it.charges || []) sum[c.currency] = (sum[c.currency] || 0) + c.amount;
+  return Object.entries(sum).filter(([, n]) => n > 0).sort(([a], [b]) => a.localeCompare(b));
 }
+const NUM = new Intl.NumberFormat('en-US', { maximumFractionDigits: 2 });
+export const money = (amount, currency) => `${currency} ${NUM.format(amount)}`;
+export const moneyList = (totals) => (totals.length ? totals.map(([c, n]) => money(n, c)).join(' · ') : '—');
 
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 export function when(iso, now = Date.now()) {
@@ -81,23 +77,12 @@ export function dateTimeLong(iso) {
   const d = new Date(iso);
   return `${dateLong(iso)} · ${pad2(d.getHours())}:${pad2(d.getMinutes())}`;
 }
-
-// Logo shown on each site card. Group-wide work carries the RAI Group logo.
-const SITE_LOGOS = {
-  kasulu: '/kasulu-mark.png',
-  kabras: '/kabras-mark.png',
-  menengai: '/menengai-mark.png',
-  sukari: '/sukari-mark.png',
-  'group-wide': '/logo.png'
-};
-export const siteLogo = (site) => SITE_LOGOS[String(site).trim().toLowerCase()] || null;
-
-// Progress bands for the site gauges: the fill colour steps from red to deep green as a site nears complete.
-export const GAUGE_BANDS = [
-  { min: 100, label: 'Complete', color: 'var(--gauge-100)' },
-  { min: 75, label: '75–99%', color: 'var(--gauge-75)' },
-  { min: 50, label: '50–74%', color: 'var(--gauge-50)' },
-  { min: 25, label: '25–49%', color: 'var(--gauge-25)' },
-  { min: 0, label: 'Under 25%', color: 'var(--gauge-0)' }
-];
-export const gaugeBand = (pct) => GAUGE_BANDS.find((b) => pct >= b.min) || GAUGE_BANDS[GAUGE_BANDS.length - 1];
+// A calendar day (YYYY-MM-DD) as written, with no time-zone shift.
+export function day(ymd) {
+  if (!ymd) return '—';
+  const [y, m, d] = ymd.split('-').map(Number);
+  return `${d} ${MONTHS[m - 1]} ${y}`;
+}
+export const dayShort = (ymd) => (ymd ? day(ymd).replace(/ \d{4}$/, '') : '—');
+export const etaLabel = (it) => (it.eta ? `ETA ${dayShort(it.eta)}` : 'No ETA');
+export const dateRange = (it) => (it.startDate || it.finishDate ? `${dayShort(it.startDate)} → ${dayShort(it.finishDate)}` : 'No dates set');

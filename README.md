@@ -1,44 +1,52 @@
-# Project Review
+# SAS Shipment Tracker
 
-[![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
+SAS Logistics' shipment tracker for its client RAI. One organisation, many shipping lines. The SAS team enters each shipment's consignment number by hand, puts it on a shipping line, picks the stage it has reached from a fixed list, and adds a status update, start and finish dates, the taxes and charges due, and documents. RAI opens a private link, enters a six-digit code, and sees every shipment by shipping line, read-only. Charges are for information; nothing is paid through the platform.
 
-Work items across sites, reviewed one version at a time. The project team posts each item’s stage, progress and documents. Each client opens a private link, enters a six-digit code, and approves the item or asks for changes. Every decision is pinned to the version it was made on.
+Built from [project-manager](https://github.com/OGC-Ltd/project-manager): sign-in, client links, messaging, files and live updates are the same; items became shipments and the approval flow was removed.
 
-[How a review moves](#how-a-review-moves) · [Who sees what](#who-sees-what) · [Run it locally](#run-it-locally) · [Ship it](#ship-it) · [Settings](#settings) · [Client access](#client-access) · [API](#api) · [Security](#security) · [Inside the repo](#inside-the-repo)
+[Stages](#stages) · [Who sees what](#who-sees-what) · [Run it locally](#run-it-locally) · [Ship it](#ship-it) · [Settings](#settings) · [Client access](#client-access) · [API](#api) · [Security](#security) · [Inside the repo](#inside-the-repo)
 
-## How a review moves
+## Stages
 
-```
- draft · v0 ──submit──▶ awaiting · v1 ──client──▶ approved
-                                     └──client──▶ changes ──resubmit──▶ awaiting · v2 ──▶ …
-```
+Fixed, in this order (`STAGES` in `server/app.js`). A shipment's progress bar is its place in the list.
 
-- An item is a draft (version 0) until the team submits it.
-- A decision covers exactly one version. A decision sent against an older version is refused.
-- “Request changes” needs a reason. Comments never change an item’s status.
-- While an item is with the client, every saved edit shows on their page straight away.
-- Once decided, an item changes only by going back to the client as a new version, with an optional “what changed” note.
-- The client can undo their decision until the team resubmits. Undone decisions stay in the database for audit.
-- The work estimate (% done) is the team’s measure of progress. It never counts as approval.
+1. Origin Loading & Port Handling
+2. Export Customs Clearance
+3. Vessel Departure
+4. Ocean Transit (Main Carriage)
+5. Receiving
+6. Manifest Submission
+7. Document Submission
+8. Verification & Inspection
+9. Tax Assessment
+10. Payment of Duties & Fees
+11. Customs Release Order
+12. Delivery Order & Port Clearance
+13. Final Port Exit & Destination Transit
+
+The overview groups them into four phases: at origin (1–3), on the water (4), port & customs (5–12) and final exit (13). A shipment past its finish date and not yet at stage 13 shows as overdue.
+
+Each shipment can carry an ETA (expected arrival day), picked on a calendar and stored as `eta` (YYYY-MM-DD, not before the start date). Nothing sends on it yet; it is there for the WhatsApp notifications planned next.
 
 ## Who sees what
 
-| | Project team | Client |
+| | SAS team | RAI |
 | --- | --- | --- |
 | Signs in with | the admin code at `/signin` | their link `/c/<token>` and its code `R-######` |
-| Items | creates, edits, submits and resubmits them | reads them; approves or requests changes on submitted versions |
-| Conversation | sees every client’s thread on an item and replies as “Project team” | sees only their own thread, never another client’s |
-| Files | attaches PDF, image, CSV and text files (25 MB each, 30 per item) | previews them in the app or downloads them |
-| Presence | sees each client as Online, Away or “Last active …” | sees whether the team is online |
-| Access | issues, extends, revokes and reactivates client links | stays signed in until they log out, or until their link is revoked or expires |
+| Shipments | add, edit and delete them; every field can be corrected | read them, by shipping line and phase |
+| Consignment number | typed by hand; unique among live shipments (any case) | — |
+| Taxes and charges | name, amount and currency (TZS or USD) per line | see each line and the totals per currency |
+| Messages | one conversation per client, or one message to all | their own conversation with SAS |
+| Files | attach documents (25 MB each, 30 per shipment) | preview or download them |
+| Access | issue, extend, revoke and reactivate client links | stay signed in until they log out or the link ends |
 
-The team can remove a conversation from its inbox and undo it; this does not delete messages from client histories. On the first production start with this release, existing team inbox conversations are hidden once, with a Restore option.
+Saves reach every open page over server-sent events, with no refresh. Desktop and phone have separate layouts. A deleted shipment can be restored for 30 seconds; after that it and its files are gone.
 
-Changes, replies and typing indicators reach every open page over server-sent events, with no refresh. Desktop and phone have separate layouts.
+## Shipping lines
 
-The team can delete an item from the editor. Deleted items are hidden from clients and can be restored from the team page for 30 seconds; after that, their review history and attached files are permanently removed.
+The tracker keeps its own list of shipping lines (`shipping_lines`). A new tracker starts with MSC (Mediterranean Shipping Company), Maersk, CMA CGM, Ocean Network Express (ONE), Pacific International Lines (PIL), Emirates Shipping Line (ESL), Shipping Corporation of India (SCI) and Diamond Shipping Services (DSS) (`DEFAULT_LINES` in `server/db.js`). The SAS team adds, renames and removes lines under **By shipping line → Add or edit lines**. A shipment's line is picked from the list; renaming a line renames it on its shipments, and a line can be removed only once it has no shipments. Every line shows as a card, for RAI too, even with no shipments yet.
 
-Each item also shows its creation date and the date it was last updated.
+In the code a shipment is still an `item`: `site` is the shipping line, `title` the consignment number, `info` the status update.
 
 **Stack:** Node.js 22 (Express, built-in `node:sqlite`), React 18, TanStack Query and Vite. The database is a single SQLite file, so there is no database server to run.
 
@@ -47,17 +55,16 @@ Each item also shows its creation date and the date it was last updated.
 Needs Node.js 22.13 or newer.
 
 ```bash
-git clone https://github.com/OGC-Ltd/project-manager.git
-cd project-manager
+cd sas
 npm install
-npm run seed   # loads the 10 Oct 2026 multi-site update and prints a first client link and code
-npm run dev    # API on :3100, app on http://localhost:5176
+npm run seed -- --sample   # creates the tracker, adds DEMO shipments, prints RAI's link and code
+npm run dev                # API on :3110, app on http://localhost:5177
 ```
 
-Open `/signin` and enter the admin code for the team view. Use the printed link and code for the client view.
+Open `/signin` and enter the admin code for the SAS team view. Use the printed link and code for RAI's view. Leave out `--sample` for an empty tracker.
 
 ```bash
-npm test       # 18 server tests (node:test)
+npm test       # 23 server tests (node:test)
 ```
 
 ## Ship it

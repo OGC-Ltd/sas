@@ -25,7 +25,7 @@ jobs:
       - run: npm run build
 
   image:
-    # Publishes ghcr.io/ogc-ltd/project-manager on main and on version tags.
+    # Publishes ghcr.io/ogc-ltd/<this repo> on main and on version tags.
     needs: test
     if: github.event_name != 'pull_request'
     runs-on: ubuntu-latest
@@ -60,8 +60,10 @@ jobs:
   deploy:
     # Ships the image just published to the server. The registry login uses this job's
     # own token, which expires when the job ends, so the server keeps no GitHub credential.
+    # Off until the shipment tracker has its own server folder, port and domain: the steps
+    # below still target project-manager's. Restore the condition once hosting is set up.
     needs: image
-    if: github.ref == 'refs/heads/main'
+    if: false && github.ref == 'refs/heads/main'
     environment:
       name: production
       url: https://13.246.242.87

@@ -1,30 +1,27 @@
 import { useEffect, useRef, useState } from 'react';
-import { useAction, useMarkRead, useUpload, MAX_FILE } from './api.js';
+import { useAction, useUpload, MAX_FILE } from './api.js';
 import { ClientLinks } from './ClientLinks.jsx';
+import { ShippingLines } from './ShippingLines.jsx';
 import { ChatDock } from './Chat.jsx';
-import { plural, siteStats, siteLogo, latestChangeRequest, dateLong, dateTimeLong } from './model.js';
-import { Header, Footer, Overview, Bar, Chip, CHIP_ADMIN, Thread, History, Presence, initialsOf, FileList, FilePicker, FileViewer, PendingFiles, FeedbackEntry, fileSize, SiteFilterPill, ItemRow, Icon, useSiteFilter, useCollapsed, GroupHead, FoldAll, useToast } from './ui.jsx';
+import { plural, lineStats, dateLong, dateTimeLong, PHASES, phaseOf, isOverdue, moneyList, chargeTotals, stepLabel } from './model.js';
+import { Header, Footer, Overview, FileList, FilePicker, FileViewer, PendingFiles, fileSize, SiteFilterPill, ShipmentRow, Icon, useSiteFilter, useCollapsed, GroupHead, FoldAll, useToast, PhaseTag, StageTimeline, Empty, useStageFilter } from './ui.jsx';
 
-const TABS = [
-  ['all', 'All items'],
-  ['awaiting', 'Awaiting client'],
-  ['changes', 'Changes requested'],
-  ['rejected', 'Rejected'],
-  ['draft', 'Not submitted']
-];
-
+// The SAS team's view: every shipment, grouped by shipping line, editable in place.
 export default function Admin({ data }) {
   const [toastNode, toast] = useToast();
   const [now, setNow] = useState(Date.now());
   const [tab, setTab] = useState('all');
+  const stageF = useStageFilter(() => setTab('all'));
+  const stages = data.stages;
   const filter = useSiteFilter(data.sites);
   const collapsed = useCollapsed(data.sites);
-  // Picking a site in the filter opens its group, so the selection never lands on a folded list.
+  // Picking a line in the filter opens its group, so the selection never lands on a folded list.
   useEffect(() => { if (!filter.all) collapsed.expand(filter.sel); }, [filter.label]); // eslint-disable-line react-hooks/exhaustive-deps
-  const [sel, setSel] = useState(() => (data.items.find((i) => i.status === 'changes' || i.status === 'rejected') || data.items[0])?.no);
+  const [sel, setSel] = useState(() => data.items[0]?.no);
   const [panel, setPanel] = useState(false);
   const [share, setShare] = useState(false);
   const [adding, setAdding] = useState(false);
+  const [managing, setManaging] = useState(false);
   const act = useAction({ onError: (e) => toast(e.message) });
   useEffect(() => {
     if (!data.deletedItems?.length) return undefined;
@@ -33,12 +30,10 @@ export default function Admin({ data }) {
   }, [data.deletedItems?.length]);
 
   const items = data.items;
-  const count = (st) => items.filter((i) => i.status === st).length;
-  const approved = count('approved');
-  const changes = count('changes');
-  const rejected = count('rejected');
-  const visible = (i) => (tab === 'all' || i.status === tab) && filter.match(i.site);
-  const groups = siteStats(items, data.sites)
+  const inTab = (i) => tab === 'all' || (tab === 'overdue' ? isOverdue(stages, i) : phaseOf(stages, i).key === tab);
+  const tabs = [['all', 'All shipments'], ...PHASES.map((p) => [p.key, p.label]), ['overdue', 'Overdue']];
+  const visible = (i) => stageF.match(i) && inTab(i) && filter.match(i.site);
+  const groups = lineStats(items, data.sites)
     .map((g) => ({ ...g, shown: g.items.filter(visible) }))
     .filter((g) => g.shown.length > 0);
   const item = items.find((i) => i.no === sel) || items[0];
@@ -47,51 +42,43 @@ export default function Admin({ data }) {
     onSuccess: () => {
       setSel(items.find((i) => i.no !== removed.no)?.no);
       setPanel(false);
-      toast(`Item ${removed.no} deleted`);
+      toast(`${removed.title} deleted`);
     }
   });
   const restoreItem = (restored) => act.mutate({ path: `/items/${restored.no}/restore` }, {
-    onSuccess: () => toast(`Item ${restored.no} restored`)
+    onSuccess: () => toast(`${restored.title} restored`)
   });
 
   return (
     <div className="page">
-      <Header role="Admin" crumb={`Today · ${dateLong(new Date())}`} />
+      <Header role="SAS team" crumb={`Today · ${dateLong(new Date())}`} />
       <main className="wrap">
         <section className="hero hero-decide">
           <div className="decide-head">
-            <div className="mono">{data.project.updateLabel.replace(/^.*·\s*/, 'Update · ')}</div>
-            <h1 className="decide-title" style={{ marginTop: 6 }}>{data.project.title}</h1>
+            <div className="eyebrow">SAS Logistics · Shipment tracker</div>
+            <h1 className="decide-title">RAI shipments</h1>
             <p className="decide-sub">
-              {plural(items.length, 'item')} across {plural(data.sites.length, 'site')}.{' '}
-              {changes > 0
-                ? <>The client asked for changes on <span className="num" style={{ color: 'var(--ink)', fontWeight: 600 }}>{plural(changes, 'item')}</span>.</>
-                : 'Keep each one current and answer the client’s feedback.'}
+              {plural(items.length, 'shipment')} on {plural(data.sites.length, 'shipping line')}. Keep each stage, status and charge current; RAI sees every save at once.
             </p>
           </div>
           <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
             <button className="btn btn-s" onClick={() => setShare(true)} aria-haspopup="dialog" style={{ padding: '0 14px' }}>{Icon.link()}Client access</button>
-            <button className="btn btn-p" onClick={() => setAdding(true)} style={{ padding: '0 14px' }}>{Icon.plus()}New item</button>
+            <button className="btn btn-p" onClick={() => setAdding(true)} style={{ padding: '0 14px' }}>{Icon.plus()}New shipment</button>
           </div>
         </section>
 
+        {managing && <ShippingLines lines={data.lines} act={act} onClose={() => setManaging(false)} />}
         {share && <ClientLinks links={data.links} act={act} onClose={() => setShare(false)} />}
 
-        <Overview
-          items={items}
-          sites={data.sites}
-          labels={{}}
-          awaitNote={`${approved} approved · ${plural(changes, 'change')} requested${rejected ? ` · ${rejected} rejected` : ''}`}
-          filter={filter}
-        />
+        <Overview items={items} stages={stages} sites={data.sites} filter={filter} stageFilter={stageF} onManageLines={() => setManaging(true)} />
 
         {data.deletedItems?.some((it) => Date.parse(it.undoUntil) > now) && (
-          <section className="deleted-items" aria-label="Deleted items">
-            <p>Deleted items disappear permanently after 30 seconds.</p>
+          <section className="deleted-items" aria-label="Deleted shipments">
+            <p>Deleted shipments disappear permanently after 30 seconds.</p>
             <ul>
               {data.deletedItems.filter((it) => Date.parse(it.undoUntil) > now).map((deleted) => (
                 <li key={deleted.no}>
-                  <span>Item {deleted.no}: {deleted.title} · {deleted.site}</span>
+                  <span>{deleted.title} · {deleted.site}</span>
                   <span className="deleted-item-undo">
                     <span className="muted small">{Math.ceil((Date.parse(deleted.undoUntil) - now) / 1000)}s</span>
                     <button type="button" className="btn-link" disabled={act.isPending} onClick={() => restoreItem(deleted)}>Undo</button>
@@ -103,10 +90,10 @@ export default function Admin({ data }) {
         )}
 
         <div className="tabbar">
-          <div className="tabs" role="tablist" aria-label="Filter by review status">
-            {TABS.map(([k, label]) => (
-              <button key={k} className="tab" role="tab" aria-selected={tab === k} onClick={() => setTab(k)}>
-                {label} <span className="count num">{k === 'all' ? items.length : count(k)}</span>
+          <div className="tabs" role="tablist" aria-label="Filter by phase">
+            {tabs.map(([k, label]) => (
+              <button key={k} className="tab" role="tab" aria-selected={!stageF.stage && tab === k} onClick={() => { setTab(k); stageF.clear(); }}>
+                {label} <span className="count num">{items.filter((i) => k === 'all' || (k === 'overdue' ? isOverdue(stages, i) : phaseOf(stages, i).key === k)).length}</span>
               </button>
             ))}
           </div>
@@ -117,84 +104,187 @@ export default function Admin({ data }) {
         </div>
 
         <div className="split">
-          <section aria-label="Items" className="list">
-            <div className="head" aria-hidden="true"><span>No.</span><span>Item</span><span className="h-work">Work estimate</span><span>Review</span></div>
+          <section aria-label="Shipments" className="list">
+            <div className="head" aria-hidden="true"><span>Consignment</span><span className="h-work">Stage</span><span>Phase · dates</span></div>
             {groups.map((g) => {
               const open = collapsed.isOpen(g.site);
               const id = `grp-${g.site.replace(/\W+/g, '-')}`;
               return (
                 <div key={g.site}>
                   <GroupHead site={g.site} open={open} onToggle={collapsed.toggle} controls={id}>
-                    <span className="group-title">{g.site} <span className="muted" style={{ fontWeight: 400, fontSize: 13 }}>{plural(g.shown.length, 'item')}</span></span>
-                    <span className="num ink2 small">{g.done} of {g.total} complete · {g.pct}% work estimate</span>
+                    <span className="group-title">{g.site} <span className="muted" style={{ fontWeight: 400, fontSize: 13 }}>{plural(g.shown.length, 'shipment')}</span></span>
+                    <span className="num ink2 small">Due {moneyList(g.charges)}</span>
                   </GroupHead>
                   <div id={id} hidden={!open}>
-                    {g.shown.map((it) => <ItemRow key={it.no} it={it} current={it.no === item?.no} onPick={pick} chips={CHIP_ADMIN} />)}
+                    {g.shown.map((it) => <ShipmentRow key={it.no} it={it} stages={stages} current={it.no === item?.no} onPick={pick} />)}
                   </div>
                 </div>
               );
             })}
             {groups.length === 0 && (
-              <div className="empty">
-                <p style={{ fontWeight: 500 }}>No items in this view</p>
-                <p className="ink2" style={{ marginTop: 4, fontSize: 13 }}>Try another status or site.</p>
-              </div>
+              <Empty title={items.length ? 'No shipments in this view' : 'No shipments yet'}>
+                {items.length ? 'Try another phase or shipping line.' : 'Add the first one with New shipment.'}
+              </Empty>
             )}
           </section>
 
-          {/* Re-keyed on status and version so a client decision arriving mid-edit resets the form to what is now true. */}
-          {item && <Editor links={data.links} key={`${item.no}:${item.status}:${item.version}`} item={item} act={act} toast={toast} stages={data.stages} open={panel} onDelete={removeItem} onClose={() => setPanel(false)} />}
+          {/* Re-keyed on updatedAt so a save from another SAS page resets the form to what is now true. */}
+          {item && <Editor key={`${item.no}:${item.updatedAt}`} item={item} data={data} act={act} toast={toast} open={panel} onDelete={removeItem} onClose={() => setPanel(false)} />}
         </div>
       </main>
       <Footer />
-      {adding && <NewItem sites={data.sites} stages={data.stages} act={act} toast={toast} onDone={(no) => { setAdding(false); if (no) pick(no); }} />}
+      {adding && <NewShipment data={data} act={act} toast={toast} onDone={(no) => { setAdding(false); if (no) pick(no); }} />}
       <ChatDock data={data} perspective="admin" toast={toast} />
       {toastNode}
     </div>
   );
 }
 
-const HINTS = {
-  draft: () => 'The client can see this item but can only decide after you submit it.',
-  awaiting: () => 'The client is reviewing this version. Saved edits appear on their dashboard right away.',
-  approved: (v) => `Saving a change creates version ${v + 1} and sends it back to the client. The earlier approval stays in history.`,
-  changes: () => 'Address the client’s request, then resubmit. Their earlier decision stays in history.',
-  rejected: (v) => `The client rejected version ${v}. Rework it and resubmit as version ${v + 1}; the rejection stays in history.`
-};
+// The shipment form, shared by the editor and the New shipment sheet.
+const blankCharge = (currencies) => ({ name: '', amount: '', currency: currencies[0] });
+const fromItem = (it) => ({
+  site: it.site, title: it.title, info: it.info, stage: it.stage,
+  startDate: it.startDate || '', finishDate: it.finishDate || '', eta: it.eta || '',
+  charges: it.charges.map((c) => ({ ...c, amount: String(c.amount) }))
+});
+// What the server gets: blank charge rows are dropped, amounts become numbers.
+const toBody = (f) => ({
+  ...f,
+  site: f.site.trim(), title: f.title.trim(),
+  charges: f.charges.filter((c) => c.name.trim() || String(c.amount).trim())
+    .map((c) => ({ name: c.name.trim(), amount: Number(String(c.amount).replace(/,/g, '')), currency: c.currency }))
+});
+function problems(f) {
+  const out = {};
+  if (!f.title.trim()) out.title = 'Enter the consignment number.';
+  if (!f.site.trim()) out.site = 'Pick the shipping line. Add it under By shipping line if it is missing.';
+  if (f.startDate && f.finishDate && f.finishDate < f.startDate) out.finishDate = 'The finish date is before the start date.';
+  if (f.startDate && f.eta && f.eta < f.startDate) out.eta = 'The ETA is before the start date.';
+  const bad = f.charges.find((c) => (c.name.trim() || String(c.amount).trim())
+    && (!c.name.trim() || !Number.isFinite(Number(String(c.amount).replace(/,/g, ''))) || String(c.amount).trim() === ''));
+  if (bad) out.charges = 'Each charge needs a name and an amount.';
+  return out;
+}
 
-function Editor({ item, links, act, toast, stages, open, onDelete, onClose }) {
-  const [info, setInfo] = useState(item.info);
-  const [stage, setStage] = useState(item.stage);
-  const [pct, setPct] = useState(item.pct);
-  const [note, setNote] = useState('');
-  const path = `/items/${item.no}`;
-  const body = { info, stage, pct: Number(pct) };
-  // A toast, not inline text: submitting re-keys this form, so inline text would vanish with it.
-  const run = (req, msg) => act.mutate(req, { onSuccess: () => toast(msg) });
-  const decided = item.status === 'approved' || item.status === 'changes' || item.status === 'rejected';
-  const request = latestChangeRequest(item);
-  // The chat opens on the client the team last heard from, or on all clients.
-  // Opening an item reads what came in on it: client decisions and feedback.
-  useMarkRead(item);
-  const edit = (set) => (e) => set(e.target.value);
+// A date picked on the calendar: a click anywhere on the field opens it.
+function DateField({ id, value, onChange, min, invalid }) {
+  const open = (e) => { try { e.currentTarget.showPicker?.(); } catch { /* not allowed here; typing still works */ } };
+  return <input id={id} type="date" className="field date-field" value={value} min={min} onChange={onChange} onClick={open} aria-invalid={invalid} />;
+}
+
+// `reached` is the stage saved on the server: the form offers it, any earlier one, and the next.
+function ShipmentFields({ f, set, data, tried, idp, reached = -1 }) {
+  const err = tried ? problems(f) : {};
+  const field = (k) => (e) => set({ ...f, [k]: e.target.value });
+  const setCharge = (i, k) => (e) => set({ ...f, charges: f.charges.map((c, j) => (j === i ? { ...c, [k]: e.target.value } : c)) });
+  return (
+    <>
+      <div className="sheet-pair">
+        <div>
+          <label className="label" htmlFor={`${idp}-title`}>Consignment number</label>
+          <input id={`${idp}-title`} className="field mono-field" value={f.title} onChange={field('title')} autoComplete="off" spellCheck={false}
+            placeholder="e.g. MSKU1234567" aria-invalid={!!err.title} />
+          {err.title && <p role="alert" className="field-err">{err.title}</p>}
+        </div>
+        <div>
+          <label className="label" htmlFor={`${idp}-site`}>Shipping line</label>
+          <select id={`${idp}-site`} className="field" value={f.site} onChange={field('site')} aria-invalid={!!err.site}>
+            {!f.site && <option value="">Pick a line</option>}
+            {data.sites.map((s) => <option key={s} value={s}>{s}</option>)}
+          </select>
+          {err.site && <p role="alert" className="field-err">{err.site}</p>}
+        </div>
+      </div>
+
+      <div>
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'baseline', gap: 12 }}>
+          <label className="label" htmlFor={`${idp}-stage`}>Stage</label>
+          {reached > 0 && f.stage !== data.stages[0] && (
+            <button type="button" className="btn-link" onClick={() => set({ ...f, stage: data.stages[0] })}>Reset to stage 1</button>
+          )}
+        </div>
+        <select id={`${idp}-stage`} className="field" value={f.stage} onChange={field('stage')}>
+          {data.stages.map((s, i) => (
+            <option key={s} value={s} disabled={i > reached + 1}>{i + 1}. {s}{i > reached + 1 ? ' · locked' : ''}</option>
+          ))}
+        </select>
+        <p className="small muted" style={{ marginTop: 6 }}>
+          {reached > 0 && f.stage === data.stages[0] ? 'Back to stage 1: save to restart this shipment from the beginning.' : reached < 0 ? 'A new shipment starts at stage 1.' : reached >= data.stages.length - 1 ? 'This shipment has reached the last stage.' : `Stages open one at a time: next is ${reached + 2}. ${data.stages[reached + 1]}.`}
+        </p>
+      </div>
+
+      <div>
+        <label className="label" htmlFor={`${idp}-eta`}>ETA · expected arrival <span className="label-opt">Pick on the calendar</span></label>
+        <div className="eta-row">
+          <DateField id={`${idp}-eta`} value={f.eta} min={f.startDate || undefined} onChange={field('eta')} invalid={!!err.eta} />
+          {f.eta && <button type="button" className="btn-link" onClick={() => set({ ...f, eta: '' })}>Clear</button>}
+        </div>
+        {err.eta && <p role="alert" className="field-err">{err.eta}</p>}
+      </div>
+
+      <div>
+        <label className="label" htmlFor={`${idp}-info`}>Status update for RAI <span className="label-opt">Optional</span></label>
+        <textarea id={`${idp}-info`} className="field" rows={3} value={f.info} onChange={field('info')} placeholder="Where the shipment is and what happens next" />
+      </div>
+
+      <div className="sheet-pair">
+        <div>
+          <label className="label" htmlFor={`${idp}-start`}>Start date <span className="label-opt">Optional</span></label>
+          <DateField id={`${idp}-start`} value={f.startDate} onChange={field('startDate')} />
+        </div>
+        <div>
+          <label className="label" htmlFor={`${idp}-finish`}>Finish date <span className="label-opt">Optional</span></label>
+          <DateField id={`${idp}-finish`} value={f.finishDate} min={f.startDate || undefined} onChange={field('finishDate')} invalid={!!err.finishDate} />
+          {err.finishDate && <p role="alert" className="field-err">{err.finishDate}</p>}
+        </div>
+      </div>
+
+      <fieldset className="charges-edit">
+        <legend className="label">Taxes and charges due <span className="label-opt">For information · nothing is paid here</span></legend>
+        {f.charges.map((c, i) => (
+          <div key={i} className="charge-row">
+            <input className="field" aria-label={`Charge ${i + 1} name`} placeholder="e.g. Import duty" value={c.name} onChange={setCharge(i, 'name')} />
+            <input className="field num" aria-label={`Charge ${i + 1} amount`} inputMode="decimal" placeholder="0" value={c.amount} onChange={setCharge(i, 'amount')} />
+            <select className="field" aria-label={`Charge ${i + 1} currency`} value={c.currency} onChange={setCharge(i, 'currency')}>
+              {data.currencies.map((cur) => <option key={cur}>{cur}</option>)}
+            </select>
+            <button type="button" className="file-act" onClick={() => set({ ...f, charges: f.charges.filter((_, j) => j !== i) })} aria-label={`Remove charge ${i + 1}`} title="Remove">{Icon.close(16)}</button>
+          </div>
+        ))}
+        {err.charges && <p role="alert" className="field-err">{err.charges}</p>}
+        <div className="charges-foot">
+          <button type="button" className="btn-link" onClick={() => set({ ...f, charges: [...f.charges, blankCharge(data.currencies)] })}>{Icon.plus(14)} Add a charge</button>
+          {f.charges.length > 0 && <span className="small muted num">Total {moneyList(chargeTotals([toBody(f)]))}</span>}
+        </div>
+      </fieldset>
+    </>
+  );
+}
+
+function Editor({ item, data, act, toast, open, onDelete, onClose }) {
+  const [f, setF] = useState(() => fromItem(item));
+  const [tried, setTried] = useState(false);
   const files = useItemFiles(item, toast);
+  const save = () => {
+    setTried(true);
+    if (Object.keys(problems(f)).length) return;
+    act.mutate({ path: `/items/${item.no}`, method: 'PATCH', body: toBody(f) }, { onSuccess: () => toast('Saved. RAI sees the update now.') });
+  };
+  const preview = { ...item, ...toBody(f) };
 
   return (
-    // Same frame as the client card: head and save dock stay put, the middle scrolls.
-    <aside aria-label="Edit item" className={open ? 'detail review open' : 'detail review'} style={{ flexBasis: 380 }}>
+    <aside aria-label="Edit shipment" className={open ? 'detail review open' : 'detail review'} style={{ flexBasis: 400 }}>
       <div className="close-sm">
-        <span style={{ fontWeight: 600 }}>Edit item</span>
+        <span style={{ fontWeight: 600 }}>Edit shipment</span>
         <button className="icon-btn" onClick={onClose} aria-label="Close editor">{Icon.close()}</button>
       </div>
       <header className="review-head">
-        <div className="mono review-meta">
-          <span>Item {item.no} · {item.site}</span><span>{item.status === 'draft' ? 'Draft' : `Version ${item.version}`}</span>
-        </div>
-        <h2>{item.title}</h2>
+        <div className="review-meta"><span className="eyebrow">{item.site}</span><PhaseTag stages={data.stages} it={item} /></div>
+        <h2 className="consignment-h">{item.title}</h2>
         <div className="review-head-status">
-          <Chip status={item.status} map={CHIP_ADMIN} />
+          <span className="small ink2">Stage {data.stages.indexOf(item.stage) + 1} of {data.stages.length} · {item.stage}</span>
           <button type="button" className="ch-delete review-delete" onClick={() => onDelete(item)} disabled={act.isPending}
-            aria-label={`Delete item ${item.no}`} title="Delete item">
+            aria-label={`Delete shipment ${item.title}`} title="Delete shipment">
             {Icon.trash(16)}
           </button>
         </div>
@@ -205,87 +295,37 @@ function Editor({ item, links, act, toast, stages, open, onDelete, onClose }) {
       </header>
 
       <div className="review-scroll">
-        {request && (
-          <div className="detail-sec">
-            <div className="note note-chg" style={{ marginTop: 0 }}>
-              <div className="note-title">{request.threadLabel || 'Client'}{request.decision === 'rejected' ? ' rejected this version' : '’s reason'}</div>
-              <p className="msg-text" style={{ color: 'inherit' }}>{request.text}</p>
-            </div>
-          </div>
-        )}
+        <section className="detail-sec" aria-labelledby="tl-title">
+          <div className="review-sec-head"><h3 id="tl-title">Progress RAI sees</h3><span className="small muted">{stepLabel(data.stages, preview)}</span></div>
+          <StageTimeline stages={data.stages} it={preview} />
+        </section>
 
-        <div className="detail-sec">
-          <label className="label" htmlFor="f-info">Update for the client</label>
-          <textarea id="f-info" className="field" rows={3} value={info} onChange={edit(setInfo)} />
-          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, minmax(0, 1fr))', gap: 12, marginTop: 14 }}>
-            <div>
-              <label className="label" htmlFor="f-stage">Work stage</label>
-              <select id="f-stage" className="field" value={stage} onChange={edit(setStage)} style={{ padding: '0 10px' }}>
-                {stages.map((s) => <option key={s} value={s}>{s}</option>)}
-              </select>
-            </div>
-            <div>
-              <label className="label" htmlFor="f-pct">Work estimate</label>
-              <div style={{ position: 'relative' }}>
-                <input id="f-pct" className="field num" type="number" min="0" max="100" step="5" value={pct} onChange={edit(setPct)} style={{ paddingRight: 32 }} />
-                <span aria-hidden="true" className="muted" style={{ position: 'absolute', right: 12, top: 15 }}>%</span>
-              </div>
-            </div>
-          </div>
-          {decided && (
-            <>
-              <label className="label" htmlFor="f-note" style={{ marginTop: 14 }}>What changed since version {item.version}</label>
-              <textarea id="f-note" className="field" rows={2} value={note} onChange={edit(setNote)} placeholder="Shown to the client beside the new version" />
-            </>
-          )}
+        <div className="detail-sec form-stack">
+          <ShipmentFields f={f} set={setF} data={data} tried={tried} idp="e" reached={data.stages.indexOf(item.stage)} />
         </div>
 
         <section className="detail-sec" aria-labelledby="files-title">
           <div className="review-sec-head">
-            <h3 id="files-title">Files</h3><span className="num small muted">{plural(item.files.length, 'file')}</span>
+            <h3 id="files-title">Documents</h3><span className="num small muted">{plural(item.files.length, 'file')}</span>
           </div>
           <FileList files={item.files} onOpen={files.setViewing} onRemove={files.remove} removing={files.removing} />
-          <FilePicker onPick={files.add} progress={files.progress} errors={files.errors} />
-          {files.viewing && <FileViewer file={files.viewing} files={item.files.filter((f) => f.viewable)} onClose={() => files.setViewing(null)} />}
+          <FilePicker onPick={files.add} progress={files.progress} errors={files.errors} hint="Bills of lading, assessments, release orders · up to 25 MB each" />
+          {files.viewing && <FileViewer file={files.viewing} files={item.files.filter((x) => x.viewable)} onClose={() => files.setViewing(null)} />}
         </section>
-
-        {/* What clients sent as feedback: notes, links and files, newest first, apart from messages. */}
-        <section className="detail-sec fb" aria-labelledby="fb-admin-title">
-          <div className="review-sec-head">
-            <h3 id="fb-admin-title">Client feedback</h3><span className="num small muted">{plural(item.feedback.length, 'entry', 'entries')}</span>
-          </div>
-          {item.feedback.length
-            ? <ul className="fb-list">{[...item.feedback].reverse().map((fb) => <FeedbackEntry key={fb.id} fb={fb} perspective="admin" />)}</ul>
-            : <p className="fb-intro">No feedback yet. Clients can send notes, recommendations, links and files from their view of this item.</p>}
-        </section>
-
-        <History item={item} className="detail-sec" />
       </div>
 
-      <footer className="review-dock" aria-label="Save and submit">
-        <p className={decided ? 'review-dock-note hint-warn' : 'review-dock-note'}>{HINTS[item.status](item.version)}</p>
+      <footer className="review-dock" aria-label="Save">
+        <p className="review-dock-note">Saved changes show on RAI&apos;s tracker straight away.</p>
         <div className="review-dock-actions">
-          {item.status === 'draft' && (
-            <>
-              <button className="btn btn-s" disabled={act.isPending} onClick={() => run({ path, method: 'PATCH', body }, 'Saved')}>Save draft</button>
-              <button className="btn btn-p" disabled={act.isPending} aria-busy={act.isPending} onClick={() => run({ path: path + '/submit', body }, 'Submitted to client')}>Submit for client review</button>
-            </>
-          )}
-          {item.status === 'awaiting' && (
-            <button className="btn btn-p" disabled={act.isPending} onClick={() => run({ path, method: 'PATCH', body }, 'Saved')}>Save changes</button>
-          )}
-          {decided && (
-            <button className="btn btn-p" disabled={act.isPending} onClick={() => run({ path: path + '/resubmit', body: { ...body, changeNote: note } }, `Resubmitted as version ${item.version + 1}`)}>
-              {item.status === 'approved' ? 'Save and resubmit' : `Resubmit as version ${item.version + 1}`}
-            </button>
-          )}
+          <button className="btn btn-s" disabled={act.isPending} onClick={() => { setF(fromItem(item)); setTried(false); }}>Reset</button>
+          <button className="btn btn-p" disabled={act.isPending} aria-busy={act.isPending} onClick={save}>Save shipment</button>
         </div>
       </footer>
     </aside>
   );
 }
 
-// Attach and remove files on an existing item. Uploads start as soon as files are picked.
+// Attach and remove documents on an existing shipment. Uploads start as soon as files are picked.
 function useItemFiles(item, toast) {
   const upload = useUpload();
   const act = useAction({ onError: (e) => toast(e.message) });
@@ -299,44 +339,37 @@ function useItemFiles(item, toast) {
       const failed = await upload(item.no, picked, setProgress);
       setErrors(failed);
       const ok = picked.length - failed.length;
-      if (ok) toast(ok === 1 ? 'File attached' : `${ok} files attached`);
+      if (ok) toast(ok === 1 ? 'Document attached' : `${ok} documents attached`);
     } finally {
       setProgress(null);
     }
   };
-  const remove = (f) => {
-    setRemoving(f.id);
-    act.mutate({ path: `/items/${item.no}/files/${f.id}`, method: 'DELETE' }, {
-      onSuccess: () => toast(`${f.name} removed`),
+  const remove = (file) => {
+    setRemoving(file.id);
+    act.mutate({ path: `/items/${item.no}/files/${file.id}`, method: 'DELETE' }, {
+      onSuccess: () => toast(`${file.name} removed`),
       onSettled: () => setRemoving(null)
     });
   };
   return { add, remove, removing, progress, errors, viewing, setViewing };
 }
 
-const OTHER = '__other__';
-
-function NewItem({ sites, stages, act, toast, onDone }) {
+function NewShipment({ data, act, toast, onDone }) {
   const ref = useRef();
-  const [f, setF] = useState({ site: sites[0] || OTHER, newSite: '', title: '', info: '', stage: 'In progress', pct: 0 });
+  const [f, setF] = useState({ site: data.sites[0] || '', title: '', info: '', stage: data.stages[0], startDate: '', finishDate: '', eta: '', charges: [] });
   const [tried, setTried] = useState(false);
-  // Files wait here until the item exists, then upload one by one.
+  // Documents wait here until the shipment exists, then upload one by one.
   const [pending, setPending] = useState([]);
   const [progress, setProgress] = useState(null);
   const upload = useUpload();
   const tooBig = pending.filter((p) => p.size > MAX_FILE);
   const pick = (list) => setPending((cur) => [...cur, ...list.filter((n) => !cur.some((c) => c.name === n.name && c.size === n.size))]);
   useEffect(() => { ref.current?.showModal(); }, []);
-  const set = (k) => (e) => setF({ ...f, [k]: e.target.value });
-  const site = (f.site === OTHER ? f.newSite : f.site).trim();
-  const pct = Math.min(100, Math.max(0, Math.round(Number(f.pct) || 0)));
-  const missing = { site: !site, title: !f.title.trim() };
   const save = (e) => {
     e.preventDefault();
     setTried(true);
-    if (missing.site || missing.title) return;
-    if (tooBig.length) return;
-    act.mutate({ path: '/items', body: { site, title: f.title.trim(), info: f.info, stage: f.stage, pct } }, {
+    if (Object.keys(problems(f)).length || tooBig.length) return;
+    act.mutate({ path: '/items', body: toBody(f) }, {
       onSuccess: async (snap) => {
         const no = Math.max(...snap.items.map((i) => i.no));
         if (pending.length) {
@@ -347,9 +380,9 @@ function NewItem({ sites, stages, act, toast, onDone }) {
             return;
           }
           setProgress(null);
-          if (failed.length) toast(`Item added, but ${failed.length === 1 ? `${failed[0].name} was` : `${failed.length} files were`} not attached. Open the item to try again.`);
-          else toast(pending.length === 1 ? 'Item added with 1 file' : `Item added with ${pending.length} files`);
-        }
+          if (failed.length) toast(`Shipment added, but ${failed.length === 1 ? `${failed[0].name} was` : `${failed.length} files were`} not attached. Open it to try again.`);
+          else toast(pending.length === 1 ? 'Shipment added with 1 document' : `Shipment added with ${pending.length} documents`);
+        } else toast('Shipment added');
         onDone(no);
       }
     });
@@ -361,83 +394,35 @@ function NewItem({ sites, stages, act, toast, onDone }) {
       <form onSubmit={save} noValidate className="sheet-form">
         <header className="sheet-head">
           <div style={{ minWidth: 0 }}>
-            <h2 id="new-title" className="sheet-title">New item</h2>
-            <p id="new-sub" className="sheet-sub">Starts as a draft. The client can see it, and can decide once you submit it.</p>
+            <h2 id="new-title" className="sheet-title">New shipment</h2>
+            <p id="new-sub" className="sheet-sub">RAI sees it on their tracker as soon as it is added.</p>
           </div>
           <button type="button" className="icon-btn" onClick={close} aria-label="Close">{Icon.close(18)}</button>
         </header>
 
         <div className="ni-body">
-        <div className="sheet-body ni-main">
-          <fieldset className="site-pick" aria-invalid={tried && missing.site}>
-            <legend className="label">Site</legend>
-            <div className="site-options">
-              {[...sites, OTHER].map((s) => {
-                const logo = s === OTHER ? null : siteLogo(s);
-                return (
-                  <label key={s} className="site-option">
-                    <input type="radio" name="n-site" value={s} checked={f.site === s} onChange={set('site')} />
-                    {logo ? <img src={logo} alt="" aria-hidden="true" /> : s === OTHER && <span className="site-option-plus" aria-hidden="true">+</span>}
-                    <span>{s === OTHER ? 'Other site' : s}</span>
-                  </label>
-                );
-              })}
+          <div className="sheet-body ni-main">
+            <ShipmentFields f={f} set={setF} data={data} tried={tried} idp="n" />
+          </div>
+
+          <section className={`ni-files${pending.length ? ' has-files' : ''}`} aria-labelledby="ni-files-title">
+            <div className="ni-files-head">
+              <h3 id="ni-files-title" className="ni-files-title">Documents <span className="label-opt">Optional</span></h3>
+              {pending.length > 0 && (
+                <span className="ni-files-count num">{pending.length} {pending.length === 1 ? 'file' : 'files'} · {fileSize(pending.reduce((n, p) => n + p.size, 0))}</span>
+              )}
             </div>
-            {f.site === OTHER && (
-              <input className="field" aria-label="New site name" placeholder="Site name" value={f.newSite} onChange={set('newSite')} aria-invalid={tried && missing.site} autoFocus />
-            )}
-            {tried && missing.site && <p role="alert" className="field-err">Name the site.</p>}
-          </fieldset>
-
-          <div>
-            <label className="label" htmlFor="n-title">Title</label>
-            <input id="n-title" className="field" value={f.title} onChange={set('title')} aria-invalid={tried && missing.title} aria-describedby={tried && missing.title ? 'n-title-err' : undefined} autoFocus={f.site !== OTHER} />
-            {tried && missing.title && <p id="n-title-err" role="alert" className="field-err">Add a title.</p>}
-          </div>
-
-          <div>
-            <label className="label" htmlFor="n-info">Update for the client <span className="label-opt">Optional</span></label>
-            <textarea id="n-info" className="field" rows={3} value={f.info} onChange={set('info')} placeholder="What has happened and what comes next" />
-          </div>
-
-          <div className="sheet-pair">
-            <div>
-              <label className="label" htmlFor="n-stage">Work stage</label>
-              <select id="n-stage" className="field" value={f.stage} onChange={set('stage')}>
-                {stages.filter((s) => s !== 'Submitted').map((s) => <option key={s} value={s}>{s}</option>)}
-              </select>
-            </div>
-            <div>
-              <label className="label" htmlFor="n-pct">Work estimate</label>
-              <div className="pct-field">
-                <input id="n-pct" className="field num" type="number" inputMode="numeric" min="0" max="100" step="5" value={f.pct} onChange={set('pct')} />
-                <span aria-hidden="true">%</span>
-              </div>
-            </div>
-          </div>
-          <Bar pct={pct} className="bar sheet-bar" />
-        </div>
-
-        {/* The second column is the files: a full-height drop zone until something is
-            picked, then a compact picker above the list. */}
-        <section className={`ni-files${pending.length ? ' has-files' : ''}`} aria-labelledby="ni-files-title">
-          <div className="ni-files-head">
-            <h3 id="ni-files-title" className="ni-files-title">Files for review <span className="label-opt">Optional</span></h3>
-            {pending.length > 0 && (
-              <span className="ni-files-count num">{pending.length} {pending.length === 1 ? 'file' : 'files'} · {fileSize(pending.reduce((n, p) => n + p.size, 0))}</span>
-            )}
-          </div>
-          <p className="ni-files-sub">The client can open, read and download these once the item is added.</p>
-          <FilePicker onPick={pick} progress={progress} disabled={busy} />
-          <PendingFiles files={pending} disabled={busy}
-            onRemove={(i) => setPending(pending.filter((_, j) => j !== i))}
-            error={(p) => (p.size > MAX_FILE ? 'over 25 MB, remove it to continue' : null)} />
-        </section>
+            <p className="ni-files-sub">RAI can open and download these once the shipment is added.</p>
+            <FilePicker onPick={pick} progress={progress} disabled={busy} />
+            <PendingFiles files={pending} disabled={busy}
+              onRemove={(i) => setPending(pending.filter((_, j) => j !== i))}
+              error={(p) => (p.size > MAX_FILE ? 'over 25 MB, remove it to continue' : null)} />
+          </section>
         </div>
 
         <footer className="sheet-foot">
           <button type="button" className="btn btn-s" onClick={close} disabled={!!progress}>Cancel</button>
-          <button type="submit" className="btn btn-p" disabled={busy || tooBig.length > 0} aria-busy={busy}>{progress ? 'Uploading…' : act.isPending ? 'Adding…' : 'Add item'}</button>
+          <button type="submit" className="btn btn-p" disabled={busy || tooBig.length > 0} aria-busy={busy}>{progress ? 'Uploading…' : act.isPending ? 'Adding…' : 'Add shipment'}</button>
         </footer>
       </form>
     </dialog>

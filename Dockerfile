@@ -11,7 +11,7 @@ FROM node:22-alpine
 ENV NODE_ENV=production \
     HOST=0.0.0.0 \
     PORT=3100 \
-    DB_FILE=/data/project-manager.db \
+    DB_FILE=/data/sas-shipments.db \
     FILES_DIR=/data/files
 WORKDIR /app
 COPY package.json package-lock.json ./

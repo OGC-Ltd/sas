@@ -220,6 +220,20 @@ function migrate(db) {
     db.exec('UPDATE items SET created_at = updated_at WHERE created_at IS NULL');
   }
   if (!itemCols.has('deleted_at')) db.exec('ALTER TABLE items ADD COLUMN deleted_at TEXT');
+  // Shipment fields: planned start and finish (YYYY-MM-DD, optional) and the taxes and
+  // charges due on it, a JSON list of { name, amount, currency }. Information only.
+  if (!itemCols.has('start_date')) db.exec('ALTER TABLE items ADD COLUMN start_date TEXT');
+  if (!itemCols.has('finish_date')) db.exec('ALTER TABLE items ADD COLUMN finish_date TEXT');
+  // ETA: the expected arrival day, picked on a calendar. Later drives WhatsApp notices.
+  if (!itemCols.has('eta')) db.exec('ALTER TABLE items ADD COLUMN eta TEXT');
+  db.exec(`CREATE TABLE IF NOT EXISTS shipping_lines (
+    id INTEGER PRIMARY KEY,
+    project_id INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    name TEXT NOT NULL,
+    created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))
+  );
+  CREATE UNIQUE INDEX IF NOT EXISTS shipping_lines_name ON shipping_lines (project_id, lower(name));`);
+  if (!itemCols.has('charges')) db.exec("ALTER TABLE items ADD COLUMN charges TEXT NOT NULL DEFAULT '[]'");
   const cols = new Set(db.prepare('PRAGMA table_info(links)').all().map((c) => c.name));
   for (const [name, type] of [['label', "TEXT NOT NULL DEFAULT ''"], ['code', 'TEXT'], ['expires_at', 'TEXT'], ['last_used_at', 'TEXT']]) {
     if (!cols.has(name)) db.exec(`ALTER TABLE links ADD COLUMN ${name} ${type}`);
@@ -312,6 +326,38 @@ function allowRejected(db) {
   } finally {
     db.exec('PRAGMA foreign_keys = ON');
   }
+}
+
+// The shipping lines a tracker starts with. SAS adds, renames and removes lines after that.
+export const DEFAULT_LINES = [
+  'MSC (Mediterranean Shipping Company)', 'Maersk', 'CMA CGM', 'Ocean Network Express (ONE)',
+  'Pacific International Lines (PIL)', 'Emirates Shipping Line (ESL)', 'Shipping Corporation of India (SCI)',
+  'Diamond Shipping Services (DSS)'
+];
+
+// A project's shipping lines, oldest first. The first time a project is read it gets the
+// default list, and any line already typed on a shipment joins it: "MSC" or "ONE" are
+// matched to the full name, anything else is added as it is.
+export function projectLines(db, projectId) {
+  const read = () => db.prepare('SELECT id, name FROM shipping_lines WHERE project_id = ? ORDER BY id').all(projectId);
+  const have = read();
+  if (have.length) return have;
+  // Every step is safe to repeat, so this needs no transaction of its own (callers may be in one).
+  {
+    const add = db.prepare('INSERT OR IGNORE INTO shipping_lines (project_id, name) VALUES (?, ?)');
+    for (const name of DEFAULT_LINES) add.run(projectId, name);
+    const used = db.prepare("SELECT DISTINCT site FROM items WHERE project_id = ? AND site != ''").all(projectId).map((r) => r.site);
+    const key = (s) => s.trim().toLowerCase();
+    for (const site of used) {
+      const hit = DEFAULT_LINES.find((n) => {
+        const m = n.match(/^(.*?) \((.*)\)$/);
+        return [n, ...(m ? [m[1], m[2]] : [])].some((alias) => key(alias) === key(site));
+      });
+      if (hit) db.prepare('UPDATE items SET site = ? WHERE project_id = ? AND site = ?').run(hit, projectId, site);
+      else add.run(projectId, site.trim());
+    }
+  }
+  return read();
 }
 
 export function openDb(file) {
