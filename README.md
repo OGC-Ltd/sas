@@ -69,27 +69,26 @@ npm test       # 23 server tests (node:test)
 
 ## Ship it
 
-Every push to `main` goes live, but only if the tests pass:
+Live at **https://sas.raioperations.com**, on the same server as project-manager (`13.246.242.87`).
+
+- **The proxy is project-manager's Caddy.** It owns ports 80 and 443 and loads every file in `~/project-manager/sites/`. This repo's [`sas.caddy`](sas.caddy) is the SAS site block there; Caddy reaches the `sas` container over the shared Docker network `edge` and renews the certificate itself.
+- **The app** lives in `~/sas` on the server: [`compose.yaml`](compose.yaml), plus a `.env` holding `ADMIN_CODE`, `BASE_URL` and `IMAGE`.
+- **Deploys:** the CI deploy job is written but off. It needs the `production` environment secrets (`DEPLOY_HOST`, `DEPLOY_USER`, `DEPLOY_KEY`, `DEPLOY_KNOWN_HOSTS`) in this repo. Once they are added, remove `false &&` from its condition and every push to `main` goes live after the tests pass:
 
 ```
-push ─▶ test ─▶ image (ghcr.io/ogc-ltd/project-manager:sha-<commit>) ─▶ deploy over SSH ─▶ health check
+push ─▶ test ─▶ image (ghcr.io/ogc-ltd/sas:sha-<commit>) ─▶ deploy over SSH ─▶ health check
 ```
 
-- **The deploy job** copies `compose.yaml` and `Caddyfile` to the server, pulls that commit’s image, restarts the stack, and waits for `/api/health`.
-- **Credentials:** it reads `DEPLOY_HOST`, `DEPLOY_USER`, `DEPLOY_KEY` and `DEPLOY_KNOWN_HOSTS` from the `production` environment. It logs in to the registry with the job’s own token, which expires when the job ends, so the server stores no GitHub credential.
-- **Proxy:** Caddy terminates HTTPS and renews certificates itself.
-
-The server, its firewall, the database, every key and the monthly cost are documented in [`docs/OPERATIONS.md`](docs/OPERATIONS.md).
-
-**To run the stack on any Docker host:**
+**By hand, on the server** (build from a copy of the source; the server has no registry login):
 
 ```bash
-cp .env.example .env              # set DOMAIN, BASE_URL and ADMIN_CODE
-docker compose up -d
-docker compose exec app node server/seed.js     # first install only
+docker network inspect edge >/dev/null 2>&1 || docker network create edge
+cd ~/sas && docker build -t sas:local src && docker compose up -d --wait   # .env has IMAGE=sas:local
+cp ~/sas/sas.caddy ~/project-manager/sites/ && cd ~/project-manager && docker compose exec -T caddy caddy reload --config /etc/caddy/Caddyfile
+cd ~/sas && docker compose exec sas node server/seed.js     # first install only: prints RAI's link and code
 ```
 
-The database and uploads live in the `pm-data` volume, mounted at `/data`. **Back it up, and never delete it on a redeploy.**
+The database and uploads live in the `sas-data` volume, mounted at `/data`. **Back it up, and never delete it on a redeploy.**
 
 **Without Docker:**
 
@@ -109,13 +108,11 @@ All settings are environment variables. In Docker they come from `.env` (see [`.
 | `ADMIN_CODE` | built-in development code | Opens the team view. Set your own in production. |
 | `PORT` | `3100` | HTTP port |
 | `HOST` | `127.0.0.1` | Interface to bind (`0.0.0.0` in the container) |
-| `DB_FILE` | `data/project-manager.db` | SQLite database file |
+| `DB_FILE` | `data/sas-shipments.db` | SQLite database file |
 | `FILES_DIR` | `data/files` | Uploaded files |
 | `BASE_URL` | `http://localhost:5176` | Public address used when links are printed |
 | `COOKIE_SECURE` | off (`1` in Docker) | Send the session cookie over HTTPS only |
 | `TRUST_PROXY` | off (`1` in Docker) | Proxy hops to trust for the client’s IP, so sign-in limits count each client separately |
-| `DOMAIN` | — | Docker: the hostname or IP Caddy serves and certifies |
-| `ACME_PROFILE` | `classic` | Docker: `shortlived` when `DOMAIN` is a bare IP address |
 
 ## Client access
 
@@ -134,7 +131,7 @@ npm run links                          # every client link, with its code and st
 npm run links -- --new "Client name"   # add a link valid for 30 days
 ```
 
-In Docker, run these as `docker compose exec app node server/links.js`.
+In Docker, run these as `docker compose exec sas node server/links.js`.
 
 ## API
 
@@ -182,8 +179,8 @@ server/            Express API
   app.test.js        tests (node:test)
 web/src/           React app: Client, Admin, shared UI; styles.css holds the design tokens
 Dockerfile         two stages: build the app, then run with production dependencies only
-compose.yaml       app + Caddy
-Caddyfile          HTTPS, compression, 26 MB request limit
+compose.yaml       the sas container, on the shared edge network
+sas.caddy          site block for project-manager's Caddy: HTTPS, compression, 26 MB limit
 .github/workflows  test, image, deploy
 docs/              operations: server, database, keys, costs
 ```

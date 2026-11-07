@@ -1,0 +1,11 @@
+# Served by project-manager's Caddy: the deploy copies this file to ~/project-manager/sites/.
+# The certificate comes from Let's Encrypt; DNS for this name must point at the server.
+sas.raioperations.com {
+	encode zstd gzip
+	# Uploads are capped at 25 MB by the app; leave a little room for the request.
+	request_body {
+		max_size 26MB
+	}
+	# Caddy flushes text/event-stream immediately, so live updates need no extra setting.
+	reverse_proxy sas:3100
+}

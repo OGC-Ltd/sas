@@ -1,6 +1,9 @@
+# The SAS shipment tracker, hosted next to project-manager on the same server.
+# project-manager's Caddy serves HTTPS for sas.raioperations.com (site block: sas.caddy,
+# copied to ~/project-manager/sites/) and reaches this container over the "edge" network.
 services:
-  app:
-    image: ${IMAGE:-ghcr.io/ogc-ltd/project-manager:latest}
+  sas:
+    image: ${IMAGE:-ghcr.io/ogc-ltd/sas:latest}
     build: .
     restart: unless-stopped
     env_file:
@@ -11,32 +14,18 @@ services:
       # Caddy is the one hop in front; trust it for the client IP.
       TRUST_PROXY: ${TRUST_PROXY:-1}
     volumes:
-      - pm-data:/data
-    # Not published: only Caddy reaches it, over the compose network.
+      - sas-data:/data
+    # Not published: only Caddy reaches it, over the edge network.
     expose:
       - "3100"
+    networks:
+      - edge
 
-  caddy:
-    image: caddy:2-alpine
-    restart: unless-stopped
-    depends_on:
-      app:
-        condition: service_healthy
-    ports:
-      - "80:80"
-      - "443:443"
-      - "443:443/udp"
-    environment:
-      DOMAIN: ${DOMAIN:?set DOMAIN in .env}
-      ACME_PROFILE: ${ACME_PROFILE:-classic}
-    volumes:
-      - ./Caddyfile:/etc/caddy/Caddyfile:ro
-      - caddy-data:/data
-      - caddy-config:/config
+networks:
+  # Shared with project-manager's Caddy. Create once on the server: docker network create edge
+  edge:
+    external: true
 
 volumes:
   # SQLite database and uploaded files. Back this up; never remove it on redeploy.
-  pm-data:
-  # Caddy's TLS certificates.
-  caddy-data:
-  caddy-config:
+  sas-data:

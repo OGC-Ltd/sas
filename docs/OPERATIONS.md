@@ -1,5 +1,7 @@
 # Operations: Project Review in production
 
+> **SAS shipment tracker (7 November 2026):** this document was copied from project-manager and describes *that* app's server, which SAS now shares. SAS runs as its own `sas` container in `~/sas` (volume `sas-data`), served at https://sas.raioperations.com by project-manager's Caddy through `~/project-manager/sites/sas.caddy` and the `edge` Docker network. See the "Ship it" section of the README.
+
 Everything about how Project Review runs in production: the server, its configuration, the database, the CI/CD pipeline, every key and secret involved, and what it costs. It covers the setup done on **14 October 2026**.
 
 > **No secret values appear in this document.** For each key it records what the key is, where it lives, who uses it and its fingerprint. Private keys, tokens and codes stay where they are stored.
