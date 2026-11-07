@@ -221,15 +221,6 @@ function ShipmentFields({ f, set, data, tried, idp, reached = -1 }) {
       </div>
 
       <div>
-        <label className="label" htmlFor={`${idp}-eta`}>ETA · expected arrival <span className="label-opt">Pick on the calendar</span></label>
-        <div className="eta-row">
-          <DateField id={`${idp}-eta`} value={f.eta} min={f.startDate || undefined} onChange={field('eta')} invalid={!!err.eta} />
-          {f.eta && <button type="button" className="btn-link" onClick={() => set({ ...f, eta: '' })}>Clear</button>}
-        </div>
-        {err.eta && <p role="alert" className="field-err">{err.eta}</p>}
-      </div>
-
-      <div>
         <label className="label" htmlFor={`${idp}-info`}>Status update for RAI <span className="label-opt">Optional</span></label>
         <textarea id={`${idp}-info`} className="field" rows={3} value={f.info} onChange={field('info')} placeholder="Where the shipment is and what happens next" />
       </div>
@@ -244,6 +235,15 @@ function ShipmentFields({ f, set, data, tried, idp, reached = -1 }) {
           <DateField id={`${idp}-finish`} value={f.finishDate} min={f.startDate || undefined} onChange={field('finishDate')} invalid={!!err.finishDate} />
           {err.finishDate && <p role="alert" className="field-err">{err.finishDate}</p>}
         </div>
+      </div>
+
+      <div>
+        <label className="label" htmlFor={`${idp}-eta`}>ETA · expected arrival <span className="label-opt">Pick on the calendar</span></label>
+        <div className="eta-row">
+          <DateField id={`${idp}-eta`} value={f.eta} min={f.startDate || undefined} onChange={field('eta')} invalid={!!err.eta} />
+          {f.eta && <button type="button" className="btn-link" onClick={() => set({ ...f, eta: '' })}>Clear</button>}
+        </div>
+        {err.eta && <p role="alert" className="field-err">{err.eta}</p>}
       </div>
 
       <fieldset className="charges-edit">

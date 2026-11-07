@@ -211,7 +211,7 @@ function ClientPhone({ data }) {
                     <span className="small ink2" style={{ display: 'block', marginTop: 6 }}>{stepLabel(stages, it)} · <b className="ink">{it.stage}</b></span>
                     <span className="clamp ink2" style={{ marginTop: 4 }}>{it.info}</span>
                     <span className="ink2" style={{ display: 'flex', alignItems: 'center', gap: 10, marginTop: 12, fontSize: 12 }}>
-                      <span className="num" style={{ whiteSpace: 'nowrap' }}><b className="ink">{etaLabel(it)}</b> · {dateRange(it)}</span><Bar pct={it.pct} style={{ flex: 1 }} />{Icon.chevronRight()}
+                      <span className="num" style={{ whiteSpace: 'nowrap' }}>{dateRange(it)} · <b className="ink">{etaLabel(it)}</b></span><Bar pct={it.pct} style={{ flex: 1 }} />{Icon.chevronRight()}
                     </span>
                   </button>
                 ))}

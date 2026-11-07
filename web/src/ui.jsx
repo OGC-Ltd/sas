@@ -149,8 +149,8 @@ export function ShipmentRow({ it, stages, showLine, current, onPick }) {
       </span>
       <span className="c-rev">
         <PhaseTag stages={stages} it={it} />
-        <span className="row-eta num">{etaLabel(it)}</span>
         <span className="row-dates num">{dateRange(it)}</span>
+        <span className="row-eta num">{etaLabel(it)}</span>
       </span>
     </button>
   );
@@ -336,9 +336,9 @@ export function ShipmentFacts({ stages, it }) {
   return (
     <dl className="review-facts">
       <div><dt>Shipping line</dt><dd>{it.site}</dd></div>
-      <div><dt>ETA</dt><dd className="ink" style={{ fontWeight: 600 }}>{day(it.eta)}</dd></div>
       <div><dt>Start date</dt><dd>{day(it.startDate)}</dd></div>
       <div><dt>Finish date</dt><dd>{day(it.finishDate)}{isOverdue(stages, it) && <span className="overdue-note"> · overdue</span>}</dd></div>
+      <div><dt>ETA</dt><dd className="ink" style={{ fontWeight: 600 }}>{day(it.eta)}</dd></div>
     </dl>
   );
 }
