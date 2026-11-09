@@ -10,6 +10,7 @@ import { ClientLinks } from './ClientLinks';
 import { Team } from './Team';
 import { ShippingLines } from './ShippingLines';
 import { ChatDock } from './Chat';
+import { useOpenShipment } from './Notifications';
 import { plural, lineStats, dateLong, dateTimeLong, PHASES, phaseOf, isOverdue, moneyList, chargeTotals, stepLabel } from './model';
 import { Header, Footer, Overview, FileList, FilePicker, FileViewer, PendingFiles, fileSize, SiteFilterPill, ShipmentRow, Icon, useSiteFilter, useCollapsed, GroupHead, FoldAll, useToast, PhaseTag, StageTimeline, Empty, useStageFilter } from './ui';
 
@@ -49,6 +50,8 @@ export default function Admin({ data }: { data: Snapshot }) {
     .filter((g) => g.shown.length > 0);
   const item = items.find((i) => i.no === sel) || items[0];
   const pick = (no: number) => { setSel(no); setPanel(true); };
+  // A notice opens its shipment in the editor.
+  useOpenShipment(pick);
   const removeItem = (removed: Item) => act.mutate({ path: `/items/${removed.no}`, method: 'DELETE' }, {
     onSuccess: () => {
       setSel(items.find((i) => i.no !== removed.no)?.no);

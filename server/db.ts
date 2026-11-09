@@ -252,6 +252,30 @@ function migrate(db: DatabaseSync) {
   // activity.before_state: a shipment as it was before an edit, so back-to-back autosaves
   // by one person fold into one entry (first value → latest value).
   if (!columns(db, 'activity').has('before_state')) db.exec('ALTER TABLE activity ADD COLUMN before_state TEXT');
+  // Shipment notices for the bell: a shipment added, due within 3 days, or at its last stage.
+  // dedupe stops a repeat of the same notice (one "due" per shipment and finish date); NULL
+  // never clashes. Read state is per viewer: everything through a "mark all read", plus
+  // single notices opened since.
+  db.exec(`CREATE TABLE IF NOT EXISTS notifications (
+    id INTEGER PRIMARY KEY,
+    project_id INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    item_id INTEGER NOT NULL REFERENCES items(id),
+    kind TEXT NOT NULL CHECK (kind IN ('created','due_soon','finalized')),
+    text TEXT NOT NULL,
+    dedupe TEXT,
+    created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
+    UNIQUE (project_id, dedupe)
+  );
+  CREATE INDEX IF NOT EXISTS notifications_project ON notifications(project_id, id);
+  CREATE TABLE IF NOT EXISTS notification_marks (
+    viewer TEXT PRIMARY KEY,
+    through_id INTEGER NOT NULL DEFAULT 0
+  );
+  CREATE TABLE IF NOT EXISTS notification_reads (
+    viewer TEXT NOT NULL,
+    notification_id INTEGER NOT NULL,
+    PRIMARY KEY (viewer, notification_id)
+  );`);
   // messages.sent_by: the team member who sent a team message (NULL for clients and older messages).
   if (!columns(db, 'messages').has('sent_by')) db.exec('ALTER TABLE messages ADD COLUMN sent_by TEXT');
   const itemCols = columns(db, 'items');

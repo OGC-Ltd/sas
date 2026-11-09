@@ -2,7 +2,7 @@ import { useEffect, useRef, useSyncExternalStore } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import type { QueryClient } from '@tanstack/react-query';
 import type {
-  ApiErrorBody, Chat, FileInfo, Item, PresencePayload, PresenceState, Session, SignedOutReason, Snapshot, TypingPayload
+  ApiErrorBody, Chat, FileInfo, Item, Notice, Notices, PresencePayload, PresenceState, Session, SignedOutReason, Snapshot, TypingPayload
 } from '../../shared/api';
 
 export class ApiError extends Error {
@@ -44,6 +44,7 @@ export const isSignedOut = (err: unknown): boolean => err instanceof ApiError &&
 
 export const sessionKey = ['session'];
 const reviewKey = ['review'];
+const noticesKey = ['notices'];
 
 // { role: 'client' | 'admin', link } when signed in; { role: null, ended } otherwise.
 export function useSession() {
@@ -63,6 +64,7 @@ export function useLogout() {
     mutationFn: () => call<{ ok: true }>('/auth/logout', { method: 'POST' }),
     onSettled: () => {
       qc.removeQueries({ queryKey: reviewKey });
+      qc.removeQueries({ queryKey: noticesKey });
       qc.setQueryData<Session>(sessionKey, { role: null, ended: 'logout' });
     }
   });
@@ -71,6 +73,7 @@ export function useLogout() {
 // Drops the cached session when the server says it is gone, so the gate shows.
 function signOutLocally(qc: QueryClient, err: ApiError) {
   qc.removeQueries({ queryKey: reviewKey });
+  qc.removeQueries({ queryKey: noticesKey });
   const ended = (err.code === 'unauthenticated' ? 'session' : err.code.replace('link_', '')) as SignedOutReason;
   qc.setQueryData<Session>(sessionKey, { role: null, ended });
 }
@@ -116,6 +119,34 @@ export function useAction({ onError }: { onError?: (err: ApiError) => void } = {
   });
 }
 export type Action = ReturnType<typeof useAction>;
+
+// ---- notices (the bell) ----
+// Saved notices with this viewer's read state. New ones arrive on the live stream
+// (useLiveUpdates) and are added to this list as they come.
+export function useNotices() {
+  const qc = useQueryClient();
+  return useQuery({
+    queryKey: noticesKey,
+    queryFn: async () => {
+      try {
+        return await call<Notices>('/p/notifications');
+      } catch (err) {
+        if (isSignedOut(err)) signOutLocally(qc, err as ApiError);
+        throw err;
+      }
+    },
+    staleTime: 30000,
+    retry: (n, err) => !isSignedOut(err) && n < 2
+  });
+}
+// Reads one notice (its id), or every notice there is now (no id).
+export function useReadNotices() {
+  const qc = useQueryClient();
+  return useMutation<Notices, ApiError, number | undefined>({
+    mutationFn: (id) => call<Notices>('/p/notifications/read', { method: 'POST', body: id == null ? {} : { id } }),
+    onSuccess: (list) => qc.setQueryData(noticesKey, list)
+  });
+}
 
 // ---- files ----
 export const MAX_FILE = 25 * 1024 * 1024;
@@ -239,7 +270,21 @@ export function useLiveUpdates() {
     let opened = false;
     es.addEventListener('change', refresh);
     // After a reconnect, catch up on anything missed while the stream was down.
-    es.addEventListener('open', () => { if (opened) refresh(); opened = true; });
+    es.addEventListener('open', () => {
+      if (opened) {
+        refresh();
+        qc.invalidateQueries({ queryKey: noticesKey });
+      }
+      opened = true;
+    });
+    // A new notice goes straight onto the bell's list, unread.
+    es.addEventListener('notification', (e: MessageEvent<string>) => {
+      const n: Notice = JSON.parse(e.data);
+      const list = qc.getQueryData<Notices>(noticesKey);
+      if (!list) { qc.invalidateQueries({ queryKey: noticesKey }); return; }
+      if (list.items.some((x) => x.id === n.id)) return;
+      qc.setQueryData<Notices>(noticesKey, { ...list, items: [n, ...list.items].slice(0, 100), unread: list.unread + 1 });
+    });
     // After a reconnect the stream starts as active; restate the real state.
     es.addEventListener('open', () => { if (away) report(); });
     es.addEventListener('presence', (e: MessageEvent<string>) => {

@@ -179,6 +179,27 @@ export interface Session {
   ended?: SignedOutReason | null;
 }
 
+// A notice for the bell. The same for the team and every client: everyone sees every shipment.
+export type NoticeKind = 'created' | 'due_soon' | 'finalized';
+export interface Notice {
+  id: number;
+  kind: NoticeKind;
+  // The shipment: its number, consignment and shipping line as they are now.
+  no: number;
+  title: string;
+  site: string;
+  text: string;
+  at: string;
+  read: boolean;
+}
+// GET /api/p/notifications: newest first, the last 100.
+export interface Notices {
+  items: Notice[];
+  unread: number;
+  // The newest notice this viewer's last "Mark all read" covered: newer ones are "New".
+  through: number;
+}
+
 // Live stream payloads.
 export interface PresencePayload {
   team: PresenceState;

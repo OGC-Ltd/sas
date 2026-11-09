@@ -8,7 +8,7 @@ import { createApp, STAGES } from './app.ts';
 import type { Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import type { DatabaseSync } from 'node:sqlite';
-import type { Chat, FileInfo, Item, PresencePayload, Role, SessionLink, Snapshot } from '../shared/api.ts';
+import type { Chat, FileInfo, Item, Notices, PresencePayload, Role, SessionLink, Snapshot } from '../shared/api.ts';
 
 const ADMIN = 'R-200288';
 let server: Server;
@@ -831,4 +831,70 @@ test('every team change is recorded against the member who made it; RAI never se
     mail.restore();
     db.prepare('DELETE FROM team_members').run();
   }
+});
+
+test('notices: added, due within 3 days and finalised reach every client, live and saved, read per person', async () => {
+  const team = await signIn(ADMIN);
+  const a = createClientLink(db, pid, { label: 'Bell A' });
+  const b = createClientLink(db, pid, { label: 'Bell B' });
+  const ca = await signIn(a.code, a.token);
+  const cb = await signIn(b.code, b.token);
+
+  // Client A has a page open: notices arrive on its stream as they happen.
+  const login = await fetch(`${url}/api/auth/login`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ code: a.code, token: a.token }) });
+  const cookie = login.headers.get('set-cookie')!.split(';')[0];
+  const ctrl = new AbortController();
+  const stream = await fetch(`${url}/api/p/stream`, { headers: { cookie }, signal: ctrl.signal });
+  const reader = stream.body!.getReader();
+  const dec = new TextDecoder();
+  let seen = '';
+  const until = async (re: RegExp) => { while (!re.test(seen)) seen += dec.decode((await reader.read()).value); };
+
+  // Days in Dar es Salaam (UTC+3), as the server counts them.
+  const dayFromNow = (n: number) => new Date(Date.now() + 3 * 3600 * 1000 + n * DAY).toISOString().slice(0, 10);
+  const ship = { site: 'Maersk', title: 'BELL0000001', info: '', stage: STAGES[0], startDate: dayFromNow(-5), finishDate: dayFromNow(2) };
+  assert.equal((await team('/p/items', 'POST', ship)).status, 200);
+  await until(/event: notification\ndata: .*"kind":"created".*BELL0000001/);
+  await until(/event: notification\ndata: .*"kind":"due_soon"/);
+
+  let r = await cb('/p/notifications');
+  const mine = r.body as unknown as Notices;
+  const forShip = mine.items.filter((n) => n.title === 'BELL0000001');
+  assert.deepEqual(forShip.map((n) => n.kind).sort(), ['created', 'due_soon']);
+  assert.ok(forShip.every((n) => !n.read));
+  assert.match(forShip.find((n) => n.kind === 'due_soon')!.text, /^Due in 2 days, on /);
+
+  // Saving again does not repeat the due notice; a new finish date in range does.
+  const no = forShip[0].no;
+  await team(`/p/items/${no}`, 'PATCH', { ...ship, info: 'Loaded' });
+  const count = async () => ((await cb('/p/notifications')).body as unknown as Notices).items.filter((n) => n.title === 'BELL0000001').length;
+  assert.equal(await count(), 2);
+  await team(`/p/items/${no}`, 'PATCH', { ...ship, finishDate: dayFromNow(1) });
+  assert.equal(await count(), 3);
+  // Out of range: nothing.
+  await team(`/p/items/${no}`, 'PATCH', { ...ship, finishDate: dayFromNow(9) });
+  assert.equal(await count(), 3);
+
+  // Reaching the last stage is a notice; a shipment at the last stage is never "due".
+  for (let i = 1; i < STAGES.length; i++) await team(`/p/items/${no}`, 'PATCH', { ...ship, stage: STAGES[i], finishDate: dayFromNow(9) });
+  await until(/event: notification\ndata: .*"kind":"finalized"/);
+  r = await cb('/p/notifications');
+  assert.equal((r.body as unknown as Notices).items[0].kind, 'finalized');
+  await team(`/p/items/${no}`, 'PATCH', { ...ship, stage: STAGES[12], finishDate: dayFromNow(1) });
+  assert.equal(await count(), 4);
+
+  // Read state is each person's own: B reads one, then all; A's are untouched.
+  const before = ((await cb('/p/notifications')).body as unknown as Notices).unread;
+  const first = ((await cb('/p/notifications')).body as unknown as Notices).items[0];
+  r = await cb('/p/notifications/read', 'POST', { id: first.id });
+  assert.equal((r.body as unknown as Notices).unread, before - 1);
+  r = await cb('/p/notifications/read', 'POST', {});
+  assert.equal((r.body as unknown as Notices).unread, 0);
+  assert.ok(((await ca('/p/notifications')).body as unknown as Notices).unread >= 4);
+  assert.equal((await cb('/p/notifications/read', 'POST', { id: 999999 })).status, 404);
+
+  // A deleted shipment takes its notices with it.
+  await team(`/p/items/${no}`, 'DELETE');
+  assert.equal(await count(), 0);
+  ctrl.abort();
 });

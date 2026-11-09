@@ -9,11 +9,11 @@ import { mailReady, sendMail, accessEmail, signInEmail, teamInviteEmail, MailErr
 import { tx, createClientLink, newCode, normaliseCode, linkStatus, adminDigits, DAY, DEFAULT_DAYS, projectLines } from './db.ts';
 import type { LineRow } from './db.ts';
 import type {
-  ActivityRow, EventRow, FeedbackRow, FileRow, ItemRow, LinkRow, MessageFileRow, MessageRow, ProjectRow, SessionRow
+  ActivityRow, EventRow, FeedbackRow, FileRow, ItemRow, LinkRow, MessageFileRow, MessageRow, NotificationRow, ProjectRow, SessionRow
 } from './rows.ts';
 import type {
-  ActivityEntry, Chat, ChatMessage, ClientLink, Feedback, FileInfo, Item, LinkStatus, PresencePayload, PresenceState,
-  ReviewEvent, Role, Session, Snapshot
+  ActivityEntry, Chat, ChatMessage, ClientLink, Feedback, FileInfo, Item, LinkStatus, Notice, NoticeKind, Notices, PresencePayload,
+  PresenceState, ReviewEvent, Role, Session, Snapshot
 } from '../shared/api.ts';
 
 // The shipment stages SAS Logistics reports on, in order. Fixed: SAS picks one per
@@ -114,6 +114,8 @@ function purgeExpiredItems(db: DatabaseSync, filesDir: string) {
       db.prepare('DELETE FROM events WHERE item_id = ?').run(id);
       db.prepare('DELETE FROM files WHERE item_id = ?').run(id);
       db.prepare('DELETE FROM feedback WHERE item_id = ?').run(id);
+      db.prepare('DELETE FROM notification_reads WHERE notification_id IN (SELECT id FROM notifications WHERE item_id = ?)').run(id);
+      db.prepare('DELETE FROM notifications WHERE item_id = ?').run(id);
       // Keep the item number reserved, but erase the item and its review data.
       db.prepare(`UPDATE items SET title = '', site = '', info = '', stage = '',
                   pct = 0, status = 'draft', version = 0, submitted_at = NULL, change_note = '',
@@ -717,6 +719,68 @@ export function createApp(db: DatabaseSync, { webDist, filesDir = mkdtempSync(jo
   const closeLinkStreams = (linkId: number) => {
     for (const st of [...streams]) if (st.linkId === linkId) drop(st);
   };
+
+  // ---- notices (the bell) ----
+  // Three things reach everyone, the team and every client: a shipment added, one due
+  // (its finish date) within 3 days, and one reaching the last stage. Each is saved, so
+  // a page opened later still lists it, and pushed at once on the stream as a
+  // "notification" event. Every client sees every shipment, so a notice carries no
+  // private detail. A notice is sent only after its write commits (see flushNotices).
+  const DUE_DAYS = 3;
+  // Days are counted in Dar es Salaam, UTC+3 all year.
+  const LOCAL_OFFSET_MS = 3 * 60 * 60 * 1000;
+  const today = () => new Date(Date.now() + LOCAL_OFFSET_MS).toISOString().slice(0, 10);
+  const plusDays = (ymd: string, n: number) => new Date(Date.parse(`${ymd}T00:00:00Z`) + n * DAY).toISOString().slice(0, 10);
+  const shortDay = (ymd: string) => new Date(`${ymd}T00:00:00Z`).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', timeZone: 'UTC' });
+  const LAST_STAGE = STAGES[STAGES.length - 1];
+  const stageAt = (s: string) => `stage ${STAGES.indexOf(s) + 1} of ${STAGES.length}, ${s}`;
+  const reader = (req: Request) => (req.role === 'admin' ? `team:${req.actor}` : `link:${req.linkId}`);
+  const NOTICE_SQL = `SELECT n.*, i.no, i.title, i.site FROM notifications n JOIN items i ON i.id = n.item_id
+                      WHERE i.deleted_at IS NULL`;
+  const noticeOf = (n: NotificationRow, read: boolean): Notice =>
+    ({ id: n.id, kind: n.kind, no: n.no, title: n.title, site: n.site, text: n.text, at: n.created_at, read });
+  // Notices written in the open transaction, sent once it commits.
+  let unsent: number[] = [];
+  const addNotice = (projectId: number, itemId: number, kind: NoticeKind, text: string, dedupe: string | null = null) => {
+    const r = db.prepare('INSERT OR IGNORE INTO notifications (project_id, item_id, kind, text, dedupe) VALUES (?, ?, ?, ?, ?)')
+      .run(projectId, itemId, kind, text, dedupe);
+    if (r.changes) unsent.push(Number(r.lastInsertRowid));
+  };
+  const flushNotices = () => {
+    const ids = unsent;
+    unsent = [];
+    for (const id of ids) {
+      const n = one<NotificationRow>(db, `${NOTICE_SQL} AND n.id = ?`, id);
+      if (n) for (const st of inProject(n.project_id)) send(st, 'notification', noticeOf(n, false));
+    }
+  };
+  // Shipments due within DUE_DAYS that have not had a notice for that finish date. Runs
+  // after every write and every 10 minutes, so a date that comes into range on its own
+  // is caught too. A shipment already at the last stage is done, not due.
+  const sweepDue = (projectId: number | null = null) => {
+    const from = today();
+    const due = all<ItemRow>(db, `SELECT * FROM items WHERE deleted_at IS NULL AND stage != ?
+                                  AND finish_date BETWEEN ? AND ? ${projectId === null ? '' : 'AND project_id = ?'}`,
+    LAST_STAGE, from, plusDays(from, DUE_DAYS), ...(projectId === null ? [] : [projectId]));
+    for (const it of due) {
+      const days = Math.round((Date.parse(`${it.finish_date}T00:00:00Z`) - Date.parse(`${from}T00:00:00Z`)) / DAY);
+      const when = days === 0 ? 'today' : days === 1 ? 'tomorrow' : `in ${days} days`;
+      addNotice(it.project_id, it.id, 'due_soon', `Due ${when}, on ${shortDay(it.finish_date!)}. At ${stageAt(it.stage)}.`,
+        `due:${it.id}:${it.finish_date}`);
+    }
+  };
+  const dueTimer = setInterval(() => {
+    try {
+      tx(db, () => sweepDue());
+      flushNotices();
+    } catch (e) {
+      unsent = [];
+      console.error('Could not check for shipments coming due', e);
+    }
+  }, 10 * 60 * 1000);
+  dueTimer.unref();
+  // Started now too, for anything that came into range while the server was down.
+  queueMicrotask(() => { try { tx(db, () => sweepDue()); flushNotices(); } catch { unsent = []; } });
   api.get('/stream', (req, res) => {
     res.set({ 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache, no-transform', Connection: 'keep-alive', 'X-Accel-Buffering': 'no' });
     res.flushHeaders();
@@ -769,12 +833,18 @@ export function createApp(db: DatabaseSync, { webDist, filesDir = mkdtempSync(jo
     .prepare('INSERT INTO activity (project_id, item_id, actor, action, detail) VALUES (?, ?, ?, ?, ?)')
     .run(req.projectId, itemId, req.actor || 'unknown', action, detail);
   // A write: runs in one transaction, tells every open page, answers with the new snapshot.
+  // A write may also bring a shipment into the "due" window; its notices go out after the commit.
   const handle = (fn: (req: Request, res: Response) => void): RequestHandler => (req, res, next) => {
     try {
-      tx(db, () => fn(req, res));
+      tx(db, () => {
+        fn(req, res);
+        sweepDue(req.projectId);
+      });
+      flushNotices();
       notify(req.projectId);
       respond(req, res);
     } catch (e) {
+      unsent = [];
       next(e);
     }
   };
@@ -916,6 +986,44 @@ export function createApp(db: DatabaseSync, { webDist, filesDir = mkdtempSync(jo
     }
   });
 
+  // The bell: the last 100 notices, newest first, with this viewer's read state. Read
+  // state is per person (each team member and each client link), not shared.
+  const noticesFor = (req: Request): Notices => {
+    const who = reader(req);
+    const through = one<{ through_id: number }>(db, 'SELECT through_id FROM notification_marks WHERE viewer = ?', who)?.through_id ?? 0;
+    const opened = new Set(all<{ notification_id: number }>(db, 'SELECT notification_id FROM notification_reads WHERE viewer = ?', who)
+      .map((r) => r.notification_id));
+    const items = all<NotificationRow>(db, `${NOTICE_SQL} AND n.project_id = ? ORDER BY n.id DESC LIMIT 100`, req.projectId)
+      .map((n) => noticeOf(n, n.id <= through || opened.has(n.id)));
+    return { items, unread: items.filter((n) => !n.read).length, through };
+  };
+  api.get('/notifications', (req, res) => res.json(noticesFor(req)));
+  // { id } reads one notice; no id reads everything there is now.
+  api.post('/notifications/read', (req, res, next) => {
+    try {
+      const who = reader(req);
+      const id = req.body?.id;
+      if (id === undefined || id === null) {
+        const last = num(db, 'SELECT COALESCE(MAX(id), 0) AS id FROM notifications WHERE project_id = ?', req.projectId);
+        tx(db, () => {
+          db.prepare(`INSERT INTO notification_marks (viewer, through_id) VALUES (?, ?)
+                      ON CONFLICT (viewer) DO UPDATE SET through_id = MAX(through_id, excluded.through_id)`).run(who, last);
+          // Single reads at or below the mark say nothing more.
+          db.prepare('DELETE FROM notification_reads WHERE viewer = ? AND notification_id <= ?').run(who, last);
+        });
+      } else {
+        const n = Number(id);
+        if (!Number.isSafeInteger(n) || !db.prepare('SELECT 1 FROM notifications WHERE id = ? AND project_id = ?').get(n, req.projectId)) {
+          throw new HttpError(404, 'not_found', 'Notice not found');
+        }
+        db.prepare('INSERT OR IGNORE INTO notification_reads (viewer, notification_id) VALUES (?, ?)').run(who, n);
+      }
+      res.json(noticesFor(req));
+    } catch (e) {
+      next(e);
+    }
+  });
+
   // ---- shipments (SAS team) ----
   // A shipment is an item: site = shipping line, title = consignment number (typed by
   // SAS, unique among live shipments), info = status update for the client.
@@ -1016,6 +1124,8 @@ export function createApp(db: DatabaseSync, { webDist, filesDir = mkdtempSync(jo
       req.projectId, next, s.site, s.title, s.info, s.stage, s.pct, s.start_date, s.finish_date, s.eta, s.charges, now, now
     );
     log(req, 'Added shipment', `${s.title} on ${s.site}, at ${s.stage}`, Number(lastInsertRowid));
+    addNotice(req.projectId, Number(lastInsertRowid), 'created', `New shipment on ${s.site}. Starts at ${stageAt(s.stage)}.`,
+      `created:${lastInsertRowid}`);
   }));
 
   api.delete('/items/:no', only('admin'), handle((req) => {
@@ -1043,6 +1153,10 @@ export function createApp(db: DatabaseSync, { webDist, filesDir = mkdtempSync(jo
     const it = findItem(req);
     const next = shipment(req.body, req.projectId, it.id, it.stage);
     touch(it.id, next);
+    // Reaching the last stage is a notice every time it happens (a reset and a second finish count again).
+    if (next.stage === LAST_STAGE && it.stage !== LAST_STAGE) {
+      addNotice(req.projectId, it.id, 'finalized', `Finalised: reached the last stage, ${LAST_STAGE}.`);
+    }
     const last = one<ActivityRow>(db, 'SELECT * FROM activity WHERE item_id = ? ORDER BY id DESC LIMIT 1', it.id);
     const fold = last && last.action === 'Edited shipment' && last.actor === (req.actor || 'unknown') && last.before_state
       && Date.now() - Date.parse(last.created_at) < 5 * 60 * 1000;

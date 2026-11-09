@@ -1,7 +1,7 @@
 // Rows as SQLite hands them back, one type per table (snake_case, as stored). Types only.
 // node:sqlite types every row as a loose record, so queries cast to these; they are
 // `type` aliases, not interfaces, because only aliases convert from that record.
-import type { Author, Role } from '../shared/api.ts';
+import type { Author, NoticeKind, Role } from '../shared/api.ts';
 
 export type ProjectRow = {
   id: number;
@@ -123,6 +123,19 @@ export type MessageFileRow = {
   size: number;
   stored: string;
   created_at: string;
+};
+
+// A notice joined to its shipment.
+export type NotificationRow = {
+  id: number;
+  project_id: number;
+  item_id: number;
+  kind: NoticeKind;
+  text: string;
+  created_at: string;
+  no: number;
+  title: string;
+  site: string;
 };
 
 export type ActivityRow = {

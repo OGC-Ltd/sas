@@ -1,0 +1,326 @@
+// The bell in the header and the notifications feed it opens. Built after new-ui's
+// live-feed panel (same anatomy, sizes and motion), in the SAS palette: red marks
+// what is unread, each kind of notice has its own tone.
+@use 'sass:list';
+@use 'breakpoints' as *;
+
+// One tone per kind of notice: [ink, soft background].
+$tones: (
+  created: (var(--ph-transit), #EAF1FB),
+  due_soon: (var(--await-fg), var(--await-bg)),
+  finalized: (var(--ok-fg), var(--ok-bg))
+);
+$ease: cubic-bezier(0.2, 0, 0, 1);
+
+// ---- Bell ----
+.nb-bell {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 30px;
+  height: 30px;
+  padding: 0;
+  border: 1px solid var(--rule);
+  border-radius: var(--radius);
+  background: var(--surface);
+  color: var(--ink-2);
+  transition: background-color 120ms $ease, color 120ms $ease;
+
+  &:hover { background: var(--sunk); color: var(--ink); }
+  &:active { transform: translateY(1px); }
+  &[aria-expanded="true"] { background: var(--sunk); color: var(--ink); border-color: var(--control); }
+  // A notice just came in: one short swing.
+  &.is-ringing svg { animation: nb-ring 900ms $ease; transform-origin: 50% 15%; }
+}
+.m-top .nb-bell { width: 32px; height: 32px; }
+// Unread: a red dot, no count (as in new-ui). The label carries the number.
+.nb-dot {
+  position: absolute;
+  top: 4px;
+  right: 4px;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--accent);
+  box-shadow: 0 0 0 2px var(--surface);
+}
+@keyframes nb-ring {
+  15% { transform: rotate(14deg); }
+  35% { transform: rotate(-11deg); }
+  55% { transform: rotate(7deg); }
+  75% { transform: rotate(-4deg); }
+}
+
+// ---- Feed panel ----
+// Pinned to the viewport below the header (top is set from the header's height).
+.nb-feed {
+  position: fixed;
+  right: 0;
+  bottom: 0;
+  z-index: 30;
+  display: flex;
+  flex-direction: column;
+  width: 340px;
+  background: var(--surface);
+  border-left: 1px solid var(--rule);
+  box-shadow: -8px 0 24px rgba(20, 22, 26, 0.08);
+  transform: translateX(100%);
+  visibility: hidden;
+  transition: transform 0.22s cubic-bezier(0.4, 0, 0.2, 1), visibility 0s linear 0.22s;
+
+  &.is-open {
+    transform: translateX(0);
+    visibility: visible;
+    transition: transform 0.22s cubic-bezier(0.4, 0, 0.2, 1), visibility 0s;
+  }
+}
+
+// Head: title with the Live pill, the unread count under it, then Mark all read and Close.
+.nb-top {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 14px 12px 12px 16px;
+  border-bottom: 1px solid var(--rule-soft);
+  flex-shrink: 0;
+}
+.nb-heading { min-width: 0; }
+.nb-title { display: flex; align-items: center; gap: 8px; font-size: 14px; font-weight: 600; color: var(--ink); }
+.nb-live {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 1px 6px 1px 5px;
+  border-radius: 999px;
+  background: var(--ok-bg);
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  color: var(--ok-fg);
+
+  span { width: 6px; height: 6px; border-radius: 50%; background: currentColor; animation: nb-pulse 2s $ease infinite; }
+}
+@keyframes nb-pulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.35; } }
+.nb-sub { margin-top: 2px; font-size: 11px; color: var(--muted); font-variant-numeric: tabular-nums; }
+
+.nb-top-actions { display: flex; align-items: center; gap: 4px; flex-shrink: 0; }
+.nb-mark-read,
+.nb-close {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 30px;
+  border: 0;
+  border-radius: var(--radius);
+  background: none;
+  transition: background-color 120ms $ease, color 120ms $ease;
+
+  &:active { background: var(--rule); }
+}
+.nb-mark-read {
+  padding: 0 8px;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--accent);
+  white-space: nowrap;
+
+  &:hover:not(:disabled) { background: var(--selected-row); }
+}
+.nb-close {
+  width: 30px;
+  color: var(--muted);
+
+  &:hover { background: var(--sunk); color: var(--ink); }
+}
+
+// ---- List ----
+.nb-list { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; scrollbar-width: thin; padding-bottom: 8px; }
+
+// "New · 3", "Earlier": sticky, so the reader knows which side of the line they are on.
+.nb-group {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  padding: 8px 16px 6px;
+  background: rgba(255, 255, 255, 0.94);
+  backdrop-filter: blur(4px);
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--muted);
+
+  &.is-new { color: var(--accent); }
+}
+
+// ---- Row ----
+.nb-item {
+  position: relative;
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  width: 100%;
+  padding: 10px 14px 10px 16px;
+  border: 0;
+  border-bottom: 1px solid var(--rule-soft);
+  background: none;
+  text-align: left;
+  transition: background-color 120ms $ease;
+
+  &:hover { background: var(--surface-2); }
+  &:active { background: var(--sunk); }
+  &:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+
+  // Unread: a soft red tint, an accent edge and a dot. Weight on the consignment, not the sentence.
+  &.is-unread {
+    background: var(--selected-row);
+
+    &::before {
+      content: "";
+      position: absolute;
+      left: 0;
+      top: 8px;
+      bottom: 8px;
+      width: 3px;
+      border-radius: 0 2px 2px 0;
+      background: var(--accent);
+    }
+    .nb-name { font-weight: 700; }
+    .nb-time { color: var(--accent); font-weight: 600; }
+  }
+  &.is-unread:hover { background: color-mix(in srgb, var(--selected-row) 70%, var(--chg-bg)); }
+
+  // A live arrival drops in from above with a brief flash; a first page fades up in a stagger.
+  &.is-arriving { animation: nb-arrive 260ms $ease both, nb-flash 1.4s $ease 260ms; }
+  &.is-appending { animation: nb-append 220ms $ease both; animation-delay: calc(var(--i, 0) * 35ms); }
+}
+@keyframes nb-arrive { from { opacity: 0; transform: translateY(-8px); } }
+@keyframes nb-flash { from { box-shadow: inset 0 0 0 999px rgba(215, 0, 6, 0.06); } to { box-shadow: inset 0 0 0 999px rgba(215, 0, 6, 0); } }
+@keyframes nb-append { from { opacity: 0; transform: translateY(6px); } }
+
+.nb-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  width: 30px;
+  height: 30px;
+  border-radius: 50%;
+  background: var(--sunk);
+  color: var(--muted);
+}
+@each $kind, $tone in $tones {
+  .nb-item--#{$kind} .nb-icon { color: list.nth($tone, 1); background: list.nth($tone, 2); }
+}
+
+.nb-body { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+.nb-row1 { display: flex; align-items: baseline; gap: 8px; }
+.nb-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 12.5px;
+  font-weight: 600;
+  letter-spacing: 0.01em;
+  color: var(--ink);
+}
+.nb-time { flex-shrink: 0; font-size: 11px; font-variant-numeric: tabular-nums; color: var(--muted); }
+.nb-msg { margin-top: 2px; font-size: 12px; line-height: 1.45; color: var(--ink-2); overflow-wrap: anywhere; }
+.nb-meta { margin-top: 3px; font-size: 11px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.nb-unread-dot { flex-shrink: 0; width: 7px; height: 7px; margin-top: 6px; border-radius: 50%; background: var(--accent); }
+
+// ---- Loading, empty, end ----
+.nb-skeleton {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  padding: 12px 14px 12px 16px;
+  border-bottom: 1px solid var(--rule-soft);
+}
+.nb-sk-icon,
+.nb-sk-lines span {
+  background: linear-gradient(90deg, var(--sunk) 0%, var(--rule) 40%, var(--sunk) 80%);
+  background-size: 200% 100%;
+  animation: nb-shimmer 1.3s linear infinite;
+}
+.nb-sk-icon { width: 30px; height: 30px; border-radius: 50%; flex-shrink: 0; }
+.nb-sk-lines {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  padding-top: 3px;
+
+  span { display: block; height: 9px; border-radius: 4px; }
+  span:first-child { width: 42%; }
+  span:last-child { width: 86%; }
+}
+@keyframes nb-shimmer { from { background-position: 100% 0; } to { background-position: -100% 0; } }
+
+.nb-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  padding: 56px 24px;
+  text-align: center;
+
+  p { margin: 0; max-width: 250px; font-size: 12px; line-height: 1.5; color: var(--muted); }
+}
+.nb-empty-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 48px;
+  height: 48px;
+  margin-bottom: 6px;
+  border-radius: 50%;
+  background: var(--ok-bg);
+  color: var(--ok-fg);
+}
+.nb-empty .nb-empty-title { font-size: 14px; font-weight: 600; color: var(--ink); }
+.nb-end {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 16px;
+  font-size: 11.5px;
+  color: var(--muted);
+
+  svg { color: var(--ok-fg); }
+}
+.nb-more {
+  margin-top: 8px;
+  height: 30px;
+  padding: 0 14px;
+  border: 1px solid var(--rule);
+  border-radius: 999px;
+  background: var(--surface);
+  font-size: 12px;
+  color: var(--ink-2);
+
+  &:hover { background: var(--surface-2); }
+}
+
+// Tablet: narrower, so the page still reads as underneath.
+@include below($tablet) {
+  .nb-feed { width: min(340px, 86vw); box-shadow: -8px 0 24px rgba(20, 22, 26, 0.14); }
+  .nb-close { width: 40px; height: 40px; }
+}
+// Phone: the whole width below the header.
+@include below($phone) {
+  .nb-feed { width: 100vw; border-left: 0; }
+}
+@media (pointer: coarse) {
+  .nb-mark-read { min-height: 40px; }
+  .nb-item { padding-top: 12px; padding-bottom: 12px; }
+}
+@include reduced-motion {
+  .nb-feed, .nb-feed.is-open { transition: none; }
+  .nb-item.is-arriving, .nb-item.is-appending { animation: nb-fade 150ms linear both; animation-delay: 0ms; }
+  .nb-bell.is-ringing svg, .nb-live span, .nb-sk-icon, .nb-sk-lines span { animation: none; }
+}
+@keyframes nb-fade { from { opacity: 0; } }

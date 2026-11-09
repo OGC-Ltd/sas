@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { ChatDock } from './Chat';
+import { NoticeBell, useOpenShipment } from './Notifications';
 import { useMarkRead } from './api';
 import { plural, lineStats, dateLong, dateTimeLong, PHASES, phaseOf, isOverdue, moneyList, stepLabel, dateRange, etaLabel } from './model';
 import type { ReactNode } from 'react';
@@ -41,6 +42,8 @@ function ClientDesktop({ data }: { data: Snapshot }) {
   const [panel, setPanel] = useState(false);
   const item = data.items.find((i) => i.no === sel) || data.items[0];
   const pick = (no: number) => { setSel(no); setPanel(true); };
+  // A notice opens its shipment.
+  useOpenShipment(pick);
   const groups = lineStats(data.items, data.sites)
     .map((g) => ({ ...g, shown: g.items.filter((i) => t.match(i) && filter.match(i.site)) }))
     .filter((g) => g.shown.length > 0);
@@ -177,6 +180,7 @@ function ClientPhone({ data }: { data: Snapshot }) {
   useEffect(() => { if (!filter.all) collapsed.expand(filter.sel); }, [filter.label]); // eslint-disable-line react-hooks/exhaustive-deps
   const [toastNode, toast] = useToast();
   const [sel, setSel] = useState<number | null>(null);
+  useOpenShipment((no) => { setSel(no); window.scrollTo(0, 0); });
   const item = sel != null ? data.items.find((i) => i.no === sel) : undefined;
   if (item) return <PhoneDetail key={item.no} data={data} item={item} toast={toast} toastNode={toastNode} onBack={() => setSel(null)} />;
 
@@ -189,7 +193,7 @@ function ClientPhone({ data }: { data: Snapshot }) {
     <div className="m-shell">
       <header className="m-top topbar">
         <Brand context="Shipment tracker for RAI" />
-        <LogoutButton />
+        <div className="topbar-actions"><NoticeBell /><LogoutButton /></div>
       </header>
       <div className="m-body">
         <div className="eyebrow">Shipment tracker</div>
