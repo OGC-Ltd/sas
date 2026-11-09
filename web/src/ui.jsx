@@ -407,8 +407,8 @@ export function useSiteFilter(sites) {
 export function SiteFilterPill({ filter }) {
   if (filter.all) return null;
   return (
-    <button className="filter-pill btn-s" onClick={filter.clear} aria-label={`Clear shipping line filter: ${filter.sel.join(', ')}`}>
-      {filter.label}{Icon.close(14)}
+    <button className="filter-pill btn-s" onClick={filter.clear} title={filter.label} aria-label={`Clear shipping line filter: ${filter.sel.join(', ')}`}>
+      <span className="filter-pill-label">{filter.label}</span>{Icon.close(14)}
     </button>
   );
 }

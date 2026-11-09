@@ -187,7 +187,10 @@ select.field, input.field { height: 40px; padding-top: 0; padding-bottom: 0; }
 .tab { background: none; border: 0; padding: 12px 0; margin-bottom: -1px; font-size: 14px; font-weight: 500; display: inline-flex; align-items: center; gap: 8px; border-bottom: 2px solid transparent; color: var(--ink-2); }
 .tab:hover { color: var(--ink); }
 .tab[aria-selected="true"] { border-bottom-color: var(--ink); color: var(--ink); }
-.filter-pill { height: 32px; margin: 6px 0; padding: 0 8px 0 12px; border: 1px solid var(--control); background: var(--surface); font-size: 13px; font-weight: 500; display: inline-flex; align-items: center; gap: 6px; }
+.filter-pill { height: 32px; margin: 6px 0; padding: 0 8px 0 12px; border: 1px solid var(--control); background: var(--surface); font-size: 13px; font-weight: 500; display: inline-flex; align-items: center; gap: 6px; max-width: 280px; min-width: 0; white-space: nowrap; }
+/* A long shipping-line name stays on one line and ends in an ellipsis; the close icon never shrinks. */
+.filter-pill-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.filter-pill > svg { flex: 0 0 auto; }
 
 /* List + detail */
 .split { display: flex; flex-wrap: wrap; gap: 24px; align-items: flex-start; padding: 24px 0 48px; }
@@ -1563,6 +1566,9 @@ li.tl-now .tl-dot { background: var(--accent); border-color: var(--accent); colo
   .tabs { flex-wrap: nowrap; gap: 20px; overflow-x: auto; overscroll-behavior-x: contain; scrollbar-width: none; min-width: 0; flex: 1 1 auto; }
   .tabs::-webkit-scrollbar { display: none; }
   .tab { flex: 0 0 auto; white-space: nowrap; }
+  /* The line filter pill takes at most ~40% of the row so the tabs keep room to swipe. */
+  .tabbar-tools { min-width: 0; flex: 0 0 auto; max-width: 45%; }
+  .filter-pill { max-width: 100%; }
 }
 @media (max-width: 520px) {
   .tile { padding: 14px 16px; gap: 6px; justify-content: flex-start; }
