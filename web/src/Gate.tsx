@@ -70,18 +70,13 @@ export function Gate({ token, tab = 'client', notice, onEnter }: GateProps) {
         <div className="gate-body" id="gate-panel" role={token ? undefined : 'tabpanel'} aria-labelledby={token ? undefined : `gate-tab-${who}`}>
           {mode === 'email'
             ? <NewCode key={who} who={who} onDone={() => setMode('code')} />
-            : <CodeSignIn key={`${who}-${mode}`} who={who} backup={mode === 'backup'} token={token} notice={notice} onEnter={onEnter} onNewCode={() => setMode('email')} />}
+            : <CodeSignIn key={`${who}-${mode}`} who={who} backup={mode === 'backup'} token={token} notice={notice} onEnter={onEnter}
+              onNewCode={() => setMode('email')} onBackup={(on) => setMode(on ? 'backup' : 'code')} />}
         </div>
 
         <footer className="gate-card-foot">
           <span className="gate-lock" aria-hidden="true">{Icon.lock(14)}</span>
-          {who === 'client' ? <p>Your code is yours alone. No code yet? Ask SAS Logistics.</p> : (
-            <p>
-              {mode === 'backup'
-                ? <button type="button" className="gate-link" onClick={() => setMode('code')}>Use your team code</button>
-                : <button type="button" className="gate-link" onClick={() => setMode('backup')}>Use the backup code</button>}
-            </p>
-          )}
+          <p>{who === 'client' ? 'Your code is yours alone. No code yet? Ask SAS Logistics.' : 'Your code is yours alone. Not on the team yet? Ask a colleague to add you.'}</p>
         </footer>
       </main>
       <p className="gate-legal"><span aria-label={`Copyright ${new Date().getFullYear()}`}>© {new Date().getFullYear()}</span></p>
@@ -96,10 +91,11 @@ interface CodeProps {
   notice?: SignedOutReason | null;
   onEnter: (session: Session) => void;
   onNewCode: () => void;
+  onBackup: (on: boolean) => void;
 }
 
 // Someone's own code (a client's or a team member's), or the team's backup code.
-function CodeSignIn({ who, backup, token, notice, onEnter, onNewCode }: CodeProps) {
+function CodeSignIn({ who, backup, token, notice, onEnter, onNewCode, onBackup }: CodeProps) {
   const [digits, setDigits] = useState('');
   const [shown, setShown] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -161,11 +157,17 @@ function CodeSignIn({ who, backup, token, notice, onEnter, onNewCode }: CodeProp
         <button type="submit" className="btn gate-submit" disabled={busy || digits.length !== 6} aria-busy={busy}>
           {busy ? 'Checking…' : 'Continue'}
         </button>
-        {!backup && (
-          <div className="gate-alt">
-            <button type="button" className="gate-link" onClick={onNewCode}>{team ? 'No code, or forgot it?' : 'Forgot your code?'}</button>
-          </div>
-        )}
+        <div className="gate-alt is-inline">
+          {backup
+            ? <button type="button" className="gate-link" onClick={() => onBackup(false)}>Use your team code</button>
+            : <button type="button" className="gate-link" onClick={onNewCode}>{team ? 'No code, or forgot it?' : 'Forgot your code?'}</button>}
+          {team && !backup && (
+            <>
+              <span className="gate-alt-sep" aria-hidden="true">/</span>
+              <button type="button" className="gate-link" onClick={() => onBackup(true)}>Use the backup code</button>
+            </>
+          )}
+        </div>
       </form>
     </>
   );

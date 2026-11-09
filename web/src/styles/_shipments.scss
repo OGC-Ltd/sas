@@ -221,6 +221,9 @@ li.tl-now .tl-dot { background: var(--accent); border-color: var(--accent); colo
 .gate-email { font-weight: 600; overflow-wrap: anywhere; }
 .gate-ok { display: flex; align-items: center; gap: 6px; background: var(--ok-bg, var(--sunk)); color: var(--ok-fg); }
 .gate-alt { display: flex; justify-content: space-between; gap: 12px; flex-wrap: wrap; margin-top: 14px; }
+// Links that read as one line: "No code, or forgot it? / Use the backup code".
+.gate-alt.is-inline { justify-content: flex-start; align-items: baseline; gap: 6px; }
+.gate-alt-sep { color: var(--muted); }
 .gate-link { padding: 0; border: 0; background: none; font: inherit; font-size: 13px; font-weight: 500; color: var(--accent); text-decoration: underline; text-underline-offset: 2px; cursor: pointer; }
 .gate-link:hover:not(:disabled) { color: var(--accent-hover); }
 .gate-link:disabled { color: var(--faint); cursor: default; }
