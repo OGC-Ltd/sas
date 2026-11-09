@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { useAction, useLive, useChatRead, useTypingSignal, stageChatFile, unstageChatFile, fileUrl } from './api.js';
+import { useAction, useLive, useChatRead, useTypingSignal, useSession, stageChatFile, unstageChatFile, fileUrl } from './api.js';
+import { whoLabel } from './Activity.jsx';
 import { when, plural } from './model.js';
 import { Icon, Presence, TypingRow, initialsOf, FileViewer, fileKind, fileSize } from './ui.jsx';
 import { EMOJI_GROUPS, recentEmoji, rememberEmoji, emojiName, isJumbo } from './emoji.js';
@@ -366,6 +367,8 @@ function Recipients({ messages, sel, active, names, live, onSelect, startOpen })
 // ---- conversation ----
 
 function Conversation({ chat, sel, team, links, active, names, toast, onBack, onClose, onSelect }) {
+  // The team sees which member sent each team message; clients only ever see SAS Logistics.
+  const me = useSession().data?.email || null;
   const act = useAction({ onError: (e) => toast(e.message) });
   const live = useLive();
   const body = useRef();
@@ -474,7 +477,7 @@ function Conversation({ chat, sel, team, links, active, names, toast, onBack, on
                       <p>{m.text}</p>
                     </div>
                   )}
-                  <span className="ch-time">{when(m.at, now)}{reach ? ` · ${reach}` : ''}</span>
+                  <span className="ch-time">{team && m.sentBy ? `${whoLabel(m.sentBy, me)} · ` : ''}{when(m.at, now)}{reach ? ` · ${reach}` : ''}</span>
                 </div>
               </li>
             );

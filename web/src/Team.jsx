@@ -2,12 +2,13 @@ import { useEffect, useRef, useState } from 'react';
 import { useSession } from './api.js';
 import { dateLong } from './model.js';
 import { Icon } from './ui.jsx';
+import { ActivityList } from './Activity.jsx';
 
 const EMAIL = /^[^\s@,;<>]+@[^\s@,;<>]+\.[^\s@,;<>]+$/;
 
 // Who can sign in to the team view. Each person signs in with their own email and a
 // code emailed to it, so adding or removing someone never touches anyone else.
-export function Team({ team, canSend, act, onClose }) {
+export function Team({ team, activity = [], canSend, act, onClose }) {
   const ref = useRef();
   const me = useSession().data?.email || null;
   // Starts empty and clears after each add.
@@ -16,6 +17,7 @@ export function Team({ team, canSend, act, onClose }) {
   const [error, setError] = useState(null);
   const [note, setNote] = useState(null);
   const [confirm, setConfirm] = useState(null);
+  const [tab, setTab] = useState('people');
   // showModal moves focus to the first button; put it in the address field instead.
   useEffect(() => { ref.current?.showModal(); ref.current?.querySelector('input')?.focus(); }, []);
 
@@ -51,12 +53,22 @@ export function Team({ team, canSend, act, onClose }) {
       <header className="sheet-head">
         <div style={{ minWidth: 0 }}>
           <h2 id="team-title" className="sheet-title">Team</h2>
-          <p className="sheet-sub">Everyone here signs in with their own email. Nobody shares a code.</p>
+          <p className="sheet-sub">Everyone signs in with their own email, so every change is recorded against the person who made it.</p>
         </div>
         <button type="button" className="icon-btn" onClick={() => ref.current.close()} aria-label="Close">{Icon.close(18)}</button>
       </header>
+      <div className="team-tabs" role="tablist" aria-label="Team">
+        <button type="button" role="tab" className="tab" aria-selected={tab === 'people'} onClick={() => setTab('people')}>People <span className="count num">{team.length}</span></button>
+        <button type="button" role="tab" className="tab" aria-selected={tab === 'activity'} onClick={() => setTab('activity')}>Activity</button>
+      </div>
 
-      <div className="sheet-body">
+      {tab === 'activity' ? (
+        <div className="sheet-body" role="tabpanel" aria-label="Activity">
+          <p className="small muted">Every change the team makes, newest first, with who made it. Only the SAS team sees this.</p>
+          <ActivityList entries={activity} me={me} showItem initial={25} empty="No changes recorded yet. Changes are recorded from now on." />
+        </div>
+      ) : (
+      <div className="sheet-body" role="tabpanel" aria-label="People">
         <form className="team-add" onSubmit={add} noValidate>
           <label className="label" htmlFor="team-email">Add a colleague</label>
           <div className="team-add-row">
@@ -101,6 +113,7 @@ export function Team({ team, canSend, act, onClose }) {
           {!me && team.length > 0 && <p className="small muted team-backup">You’re signed in with the backup code. Add your own email so you can sign in with it next time.</p>}
         </div>
       </div>
+      )}
 
       <footer className="sheet-foot">
         <button type="button" className="btn btn-p" onClick={() => ref.current.close()}>Done</button>

@@ -198,7 +198,7 @@ function chatFor(db, projectId, role, linkId) {
         threadUnread[m.link_id] = (threadUnread[m.link_id] || 0) + 1;
         unread += 1;
       }
-      return { ...row, batch: m.batch, thread: m.link_id ?? null, threadLabel: m.link_id ? m.link_label : null };
+      return { ...row, batch: m.batch, thread: m.link_id ?? null, threadLabel: m.link_id ? m.link_label : null, sentBy: m.sent_by || null };
     }
     if (m.author === 'team' && m.id > (marks.get(`link:${linkId}`) || 0)) unread += 1;
     return { ...row, broadcast: m.link_id === null };
@@ -206,6 +206,9 @@ function chatFor(db, projectId, role, linkId) {
   if (role !== 'admin') return { messages, unread };
   const resetAvailable = !!db.prepare('SELECT 1 FROM chat_inbox_reset_threads WHERE project_id = ? LIMIT 1').get(projectId);
   return { messages, unread, threadUnread, clearThrough, resetAvailable };
+}
+function activityRow(a) {
+  return { id: a.id, by: a.actor, action: a.action, detail: a.detail, at: a.created_at };
 }
 function messageFileRow(f) {
   return { ...fileRow(f), chat: true };
@@ -257,6 +260,14 @@ export function snapshot(db, projectId, role, linkId = null) {
     // New feedback counts as unread for the team, like a new message.
     if (role === 'admin' && fb.id > readFeedback(fb.item_id)) feedbackUnread[fb.no] = (feedbackUnread[fb.no] || 0) + 1;
   }
+  // The team sees who changed each shipment, newest first (the last 50 per shipment).
+  const history = {};
+  if (role === 'admin') {
+    for (const a of db.prepare(`SELECT * FROM (SELECT a.*, ROW_NUMBER() OVER (PARTITION BY a.item_id ORDER BY a.id DESC) AS n
+                                FROM activity a WHERE a.project_id = ? AND a.item_id IS NOT NULL) WHERE n <= 50 ORDER BY id DESC`).all(projectId)) {
+      (history[a.item_id] ||= []).push(activityRow(a));
+    }
+  }
   // Every shipping line on the list, with or without shipments.
   const lines = projectLines(db, projectId);
   const sites = lines.map((l) => l.name);
@@ -269,12 +280,16 @@ export function snapshot(db, projectId, role, linkId = null) {
     currencies: CURRENCIES,
     items: items.map((r) => ({
       ...itemRow(r), unread: unread[r.no] || 0, events: byNo[r.no] || [], files: files[r.id] || [], feedback: feedback[r.no] || [],
-      ...(role === 'admin' ? { feedbackUnread: feedbackUnread[r.no] || 0 } : {})
+      ...(role === 'admin' ? { feedbackUnread: feedbackUnread[r.no] || 0, history: history[r.id] || [] } : {})
     })),
     chat: chatFor(db, projectId, role, linkId)
   };
   if (role === 'admin') {
     out.mail = mailReady();
+    // The whole log, newest first; the last 300 changes.
+    out.activity = db.prepare(`SELECT a.*, i.title AS item_title, i.no AS item_no FROM activity a LEFT JOIN items i ON i.id = a.item_id
+                               WHERE a.project_id = ? ORDER BY a.id DESC LIMIT 300`).all(projectId)
+      .map((a) => ({ ...activityRow(a), item: a.item_id ? { no: a.item_no, title: a.item_title } : null }));
     out.team = db.prepare('SELECT email, added_by AS addedBy, created_at AS addedAt FROM team_members WHERE project_id = ? ORDER BY email').all(projectId);
     out.lines = lines.map((l) => ({ id: l.id, name: l.name, count: items.filter((i) => i.site === l.name).length }));
     out.links = db.prepare("SELECT * FROM links WHERE project_id = ? AND role = 'client' ORDER BY id DESC")
@@ -578,6 +593,8 @@ export function createApp(db, { webDist, filesDir = mkdtempSync(join(tmpdir(), '
     req.role = session.role;
     req.linkId = session.link_id;
     req.sessionId = session.id;
+    // Who a team change is recorded against: the member's email, or the backup code.
+    req.actor = session.role === 'admin' ? session.email || 'backup code' : null;
     next();
   });
   api.use((req, res, next) => {
@@ -696,6 +713,10 @@ export function createApp(db, { webDist, filesDir = mkdtempSync(join(tmpdir(), '
   };
   const markItemUpdated = (id) => db.prepare("UPDATE items SET updated_at = strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id = ?").run(id);
   const respond = (req, res) => res.json(snapshot(db, req.projectId, req.role, req.linkId));
+  // The activity log: every team change, against the person who made it.
+  const log = (req, action, detail = '', itemId = null) => db
+    .prepare('INSERT INTO activity (project_id, item_id, actor, action, detail) VALUES (?, ?, ?, ?, ?)')
+    .run(req.projectId, itemId, req.actor || 'unknown', action, detail);
   const handle = (fn) => (req, res, next) => {
     try {
       tx(db, () => fn(req, res));
@@ -759,9 +780,9 @@ export function createApp(db, { webDist, filesDir = mkdtempSync(join(tmpdir(), '
     const attached = stagedFiles(req);
     const body = text(req.body.text, 'Message', { required: !attached.length });
     const batch = randomBytes(8).toString('hex');
-    const add = db.prepare('INSERT INTO messages (project_id, link_id, author, text, batch) VALUES (?, ?, ?, ?, ?)');
-    if (req.role === 'client') add.run(req.projectId, req.linkId, 'client', body, batch);
-    else for (const linkId of recipients(req)) add.run(req.projectId, linkId, 'team', body, batch);
+    const add = db.prepare('INSERT INTO messages (project_id, link_id, author, text, batch, sent_by) VALUES (?, ?, ?, ?, ?, ?)');
+    if (req.role === 'client') add.run(req.projectId, req.linkId, 'client', body, batch, null);
+    else for (const linkId of recipients(req)) add.run(req.projectId, linkId, 'team', body, batch, req.actor);
     const take = db.prepare('UPDATE message_files SET batch = ?, staged_by = NULL WHERE id = ?');
     for (const id of attached) take.run(batch, id);
   }));
@@ -874,6 +895,20 @@ export function createApp(db, { webDist, filesDir = mkdtempSync(join(tmpdir(), '
     };
   };
 
+  // One line per changed field, "Field: before → after", for the activity log.
+  const FIELD_LABELS = [['title', 'Consignment'], ['site', 'Shipping line'], ['stage', 'Stage'], ['info', 'Status'],
+    ['start_date', 'Start date'], ['finish_date', 'Finish date'], ['eta', 'ETA'], ['charges', 'Charges']];
+  const clip = (v) => { const s = String(v ?? '').replace(/\s+/g, ' ').trim(); return s ? (s.length > 80 ? `${s.slice(0, 79)}…` : s) : '—'; };
+  const chargeText = (json) => {
+    const list = JSON.parse(json || '[]');
+    return list.length ? list.map((c) => `${c.name} ${c.currency} ${Number(c.amount).toLocaleString('en-US')}`).join(', ') : '—';
+  };
+  const shipmentChanges = (before, after) => FIELD_LABELS
+    .filter(([k]) => String(before[k] ?? '') !== String(after[k] ?? ''))
+    .map(([k, label]) => (k === 'charges'
+      ? `${label}: ${clip(chargeText(before.charges))} → ${clip(chargeText(after.charges))}`
+      : `${label}: ${clip(before[k])} → ${clip(after[k])}`));
+
   // ---- shipping lines (SAS team) ----
   // A shipment's line must be on the list; it is stored with the list's spelling.
   const lineName = (projectId, v) => {
@@ -897,6 +932,7 @@ export function createApp(db, { webDist, filesDir = mkdtempSync(join(tmpdir(), '
     const name = text(req.body.name, 'Shipping line', { max: 120 });
     lineClash(req.projectId, name);
     db.prepare('INSERT INTO shipping_lines (project_id, name) VALUES (?, ?)').run(req.projectId, name);
+    log(req, 'Added shipping line', name);
   }));
 
   // Renaming a line renames it on every shipment too.
@@ -907,6 +943,7 @@ export function createApp(db, { webDist, filesDir = mkdtempSync(join(tmpdir(), '
     // handle() already runs this in one transaction.
     db.prepare('UPDATE shipping_lines SET name = ? WHERE id = ?').run(name, line.id);
     db.prepare('UPDATE items SET site = ? WHERE project_id = ? AND site = ?').run(name, req.projectId, line.name);
+    if (name !== line.name) log(req, 'Renamed shipping line', `${line.name} → ${name}`);
   }));
 
   // A line can be removed only once no shipment is on it.
@@ -915,21 +952,24 @@ export function createApp(db, { webDist, filesDir = mkdtempSync(join(tmpdir(), '
     const n = db.prepare('SELECT COUNT(*) AS n FROM items WHERE project_id = ? AND deleted_at IS NULL AND site = ?').get(req.projectId, line.name).n;
     if (n) throw new HttpError(409, 'in_use', `${line.name} still has ${n === 1 ? '1 shipment' : `${n} shipments`}. Move or delete them first.`);
     db.prepare('DELETE FROM shipping_lines WHERE id = ?').run(line.id);
+    log(req, 'Removed shipping line', line.name);
   }));
 
   api.post('/items', only('admin'), handle((req) => {
     const next = db.prepare('SELECT COALESCE(MAX(no), 0) + 1 AS n FROM items WHERE project_id = ?').get(req.projectId).n;
     const now = new Date().toISOString();
     const s = shipment(req.body, req.projectId);
-    db.prepare(`INSERT INTO items (project_id, no, site, title, info, stage, pct, start_date, finish_date, eta, charges, created_at, updated_at)
+    const { lastInsertRowid } = db.prepare(`INSERT INTO items (project_id, no, site, title, info, stage, pct, start_date, finish_date, eta, charges, created_at, updated_at)
                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(
       req.projectId, next, s.site, s.title, s.info, s.stage, s.pct, s.start_date, s.finish_date, s.eta, s.charges, now, now
     );
+    log(req, 'Added shipment', `${s.title} on ${s.site}, at ${s.stage}`, Number(lastInsertRowid));
   }));
 
   api.delete('/items/:no', only('admin'), handle((req) => {
     const it = findItem(req);
     db.prepare("UPDATE items SET deleted_at = strftime('%Y-%m-%dT%H:%M:%fZ','now'), updated_at = strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id = ?").run(it.id);
+    log(req, 'Deleted shipment', it.title, it.id);
   }));
 
   api.post('/items/:no/restore', only('admin'), handle((req) => {
@@ -940,12 +980,34 @@ export function createApp(db, { webDist, filesDir = mkdtempSync(join(tmpdir(), '
       throw new HttpError(404, 'not_found', 'Deleted item not found');
     }
     db.prepare("UPDATE items SET deleted_at = NULL, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id = ?").run(it.id);
+    log(req, 'Restored shipment', db.prepare('SELECT title FROM items WHERE id = ?').get(it.id).title, it.id);
   }));
 
   // Every field of a shipment can be corrected, the consignment number included.
+  // The log keeps each changed field, before and after; a save that changes nothing logs nothing.
+  // The editor saves as people type, so saves by the same person within 5 minutes of their
+  // last one fold into that entry: first value → latest value (gone if they undid it all).
   api.patch('/items/:no', only('admin'), handle((req) => {
     const it = findItem(req);
-    touch(it.id, shipment(req.body, req.projectId, it.id, it.stage));
+    const next = shipment(req.body, req.projectId, it.id, it.stage);
+    touch(it.id, next);
+    const last = db.prepare('SELECT * FROM activity WHERE item_id = ? ORDER BY id DESC LIMIT 1').get(it.id);
+    const fold = last && last.action === 'Edited shipment' && last.actor === (req.actor || 'unknown') && last.before_state
+      && Date.now() - Date.parse(last.created_at) < 5 * 60 * 1000;
+    if (fold) {
+      const changes = shipmentChanges(JSON.parse(last.before_state), next);
+      if (changes.length) {
+        db.prepare("UPDATE activity SET detail = ?, created_at = strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id = ?").run(changes.join('\n'), last.id);
+      } else {
+        db.prepare('DELETE FROM activity WHERE id = ?').run(last.id);
+      }
+      return;
+    }
+    const changes = shipmentChanges(it, next);
+    if (!changes.length) return;
+    const before = Object.fromEntries(FIELD_LABELS.map(([k]) => [k, it[k]]));
+    db.prepare('INSERT INTO activity (project_id, item_id, actor, action, detail, before_state) VALUES (?, ?, ?, ?, ?, ?)')
+      .run(req.projectId, it.id, req.actor || 'unknown', 'Edited shipment', changes.join('\n'), JSON.stringify(before));
   }));
 
   // ---- files ----
@@ -973,6 +1035,7 @@ export function createApp(db, { webDist, filesDir = mkdtempSync(join(tmpdir(), '
       writeFileSync(join(filesDir, stored), body);
       db.prepare('INSERT INTO files (item_id, name, type, size, stored) VALUES (?, ?, ?, ?, ?)').run(it.id, name, type, body.length, stored);
       markItemUpdated(it.id);
+      log(req, 'Attached file', name, it.id);
       stored = null;
       notify(req.projectId);
       respond(req, res);
@@ -1058,6 +1121,7 @@ export function createApp(db, { webDist, filesDir = mkdtempSync(join(tmpdir(), '
       if (f.no !== Number(req.params.no) || f.feedback_id) throw new HttpError(404, 'not_found', 'File not found');
       db.prepare('DELETE FROM files WHERE id = ?').run(f.id);
       markItemUpdated(f.item_id);
+      log(req, 'Removed file', f.name, f.item_id);
       try { unlinkSync(join(filesDir, f.stored)); } catch { /* already gone */ }
       notify(req.projectId);
       respond(req, res);
@@ -1105,7 +1169,10 @@ export function createApp(db, { webDist, filesDir = mkdtempSync(join(tmpdir(), '
   };
 
   api.post('/links', only('admin'), handle((req) => {
-    createClientLink(db, req.projectId, { label: text(req.body.label, 'Client name', { max: 80 }), days: days(req.body.days, DEFAULT_DAYS) });
+    const label = text(req.body.label, 'Client name', { max: 80 });
+    const n = days(req.body.days, DEFAULT_DAYS);
+    createClientLink(db, req.projectId, { label, days: n });
+    log(req, 'Created client access', `${label}, for ${n} day${n === 1 ? '' : 's'}`);
   }));
 
   // Extend by a number of days from the later of now and the current expiry, or set
@@ -1122,6 +1189,7 @@ export function createApp(db, { webDist, filesDir = mkdtempSync(join(tmpdir(), '
       until = from + days(req.body.days, DEFAULT_DAYS) * DAY;
     }
     db.prepare('UPDATE links SET expires_at = ? WHERE id = ?').run(new Date(until).toISOString(), l.id);
+    log(req, 'Changed client access expiry', `${l.label}: ${String(l.expires_at || '—').slice(0, 10)} → ${new Date(until).toISOString().slice(0, 10)}`);
   }));
 
   api.post('/links/:id/revoke', only('admin'), handle((req) => {
@@ -1129,6 +1197,7 @@ export function createApp(db, { webDist, filesDir = mkdtempSync(join(tmpdir(), '
     db.prepare("UPDATE links SET active = 0, revoked_at = strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id = ?").run(l.id);
     endLinkSessions(l.id);
     closeLinkStreams(l.id);
+    log(req, 'Turned off client access', l.label);
   }));
 
   // Reactivating an expired link also gives it a fresh 30 days.
@@ -1137,6 +1206,7 @@ export function createApp(db, { webDist, filesDir = mkdtempSync(join(tmpdir(), '
     const expired = !l.expires_at || Date.parse(l.expires_at) <= Date.now();
     const expires = expired ? new Date(Date.now() + DEFAULT_DAYS * DAY).toISOString() : l.expires_at;
     db.prepare('UPDATE links SET active = 1, revoked_at = NULL, expires_at = ? WHERE id = ?').run(expires, l.id);
+    log(req, 'Turned on client access', l.label);
   }));
 
   // A new code signs the client out; they sign in again with the new one.
@@ -1145,6 +1215,7 @@ export function createApp(db, { webDist, filesDir = mkdtempSync(join(tmpdir(), '
     db.prepare('UPDATE links SET code = ? WHERE id = ?').run(newCode(), l.id);
     endLinkSessions(l.id);
     closeLinkStreams(l.id);
+    log(req, 'Gave client a new code', l.label);
   }));
 
   // Email a client their link and code (Mailtrap). Outside handle(): no transaction is
@@ -1169,6 +1240,7 @@ export function createApp(db, { webDist, filesDir = mkdtempSync(join(tmpdir(), '
         if (e instanceof MailError) throw new HttpError(502, 'mail_failed', e.message);
         throw e;
       }
+      log(req, 'Emailed client access', `${l.label} to ${to.join(', ')}`);
       res.json({ sent: to });
     } catch (e) {
       next(e);
@@ -1188,6 +1260,7 @@ export function createApp(db, { webDist, filesDir = mkdtempSync(join(tmpdir(), '
       }
       const by = loadSession(req)?.email || null;
       db.prepare('INSERT INTO team_members (project_id, email, added_by) VALUES (?, ?, ?)').run(req.projectId, email, by);
+      log(req, 'Added team member', email);
       let invited = false;
       if (mailReady()) {
         const base = (process.env.BASE_URL || `${req.protocol}://${req.get('host')}`).replace(/\/$/, '');
@@ -1213,6 +1286,7 @@ export function createApp(db, { webDist, filesDir = mkdtempSync(join(tmpdir(), '
     if (!gone.changes) throw new HttpError(404, 'not_found', `${email || 'That email'} is not on the team.`);
     db.prepare("UPDATE sessions SET ended_at = strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE role = 'admin' AND email = ? AND ended_at IS NULL").run(email);
     signInCodes.delete(email);
+    log(req, 'Removed team member', email);
   }));
 
   app.use('/api/p', api);

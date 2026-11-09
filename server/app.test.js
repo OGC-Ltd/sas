@@ -754,3 +754,54 @@ test('an empty team list starts from TEAM_EMAILS once, and a removal sticks', ()
     local.close();
   }
 });
+
+test('every team change is recorded against the member who made it; RAI never sees who', async () => {
+  const mail = fakeMail();
+  const member = async (email) => {
+    const b = browser();
+    await b('/auth/email/start', 'POST', { email });
+    const r = await b('/auth/email/verify', 'POST', { email, code: codeIn(mail.sent.at(-1)) });
+    assert.equal(r.status, 200, JSON.stringify(r.body));
+    return b;
+  };
+  try {
+    const backup = await signIn(ADMIN);
+    await backup('/p/team', 'POST', { email: 'asha@sas.co.tz' });
+    await backup('/p/team', 'POST', { email: 'baraka@sas.co.tz' });
+    const asha = await member('asha@sas.co.tz');
+    const baraka = await member('baraka@sas.co.tz');
+
+    const ship = { site: 'Maersk', title: 'MSKU7000001', info: 'Booked', stage: STAGES[0], charges: [] };
+    await asha('/p/items', 'POST', ship);
+    const created = (await asha('/p')).body.items.find((i) => i.title === 'MSKU7000001');
+    await baraka(`/p/items/${created.no}`, 'PATCH', { ...ship, stage: STAGES[1], info: 'Cleared export' });
+    // A save that changes nothing is not logged.
+    await baraka(`/p/items/${created.no}`, 'PATCH', { ...ship, stage: STAGES[1], info: 'Cleared export' });
+    // Autosaves while typing fold into the same entry: first value → latest value.
+    await baraka(`/p/items/${created.no}`, 'PATCH', { ...ship, stage: STAGES[1], info: 'Cleared export, tr' });
+    await baraka(`/p/items/${created.no}`, 'PATCH', { ...ship, stage: STAGES[1], info: 'Cleared export' });
+    await baraka('/p/chat/messages', 'POST', { text: 'On its way', to: 'all' });
+
+    const snap = (await asha('/p')).body;
+    const h = snap.items.find((i) => i.no === created.no).history;
+    assert.deepEqual(h.map((e) => [e.by, e.action]), [['baraka@sas.co.tz', 'Edited shipment'], ['asha@sas.co.tz', 'Added shipment']]);
+    assert.equal(h[0].detail, `Stage: ${STAGES[0]} → ${STAGES[1]}\nStatus: Booked → Cleared export`);
+    // The project log holds the rest: team changes by the backup code, then by members.
+    assert.deepEqual(snap.activity.slice(0, 4).map((e) => [e.by, e.action]), [
+      ['baraka@sas.co.tz', 'Edited shipment'], ['asha@sas.co.tz', 'Added shipment'],
+      ['backup code', 'Added team member'], ['backup code', 'Added team member']
+    ]);
+    assert.equal(snap.activity[0].item.no, created.no);
+    assert.equal(snap.chat.messages.at(-1).sentBy, 'baraka@sas.co.tz');
+
+    // RAI sees the shipment and the message, never the names or the log.
+    const c = await signIn(link.code, link.token);
+    const seen = (await c('/p')).body;
+    assert.equal(seen.activity, undefined);
+    assert.equal(seen.items.find((i) => i.no === created.no).history, undefined);
+    assert.equal(seen.chat.messages.at(-1).sentBy, undefined);
+  } finally {
+    mail.restore();
+    db.prepare('DELETE FROM team_members').run();
+  }
+});

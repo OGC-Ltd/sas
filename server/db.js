@@ -229,6 +229,27 @@ function migrate(db) {
   )`);
   const sessionCols = new Set(db.prepare('PRAGMA table_info(sessions)').all().map((c) => c.name));
   if (!sessionCols.has('email')) db.exec('ALTER TABLE sessions ADD COLUMN email TEXT');
+  // Who did what on the team side: one row per change, with the member's email (or
+  // "backup code"). detail is plain text, one line per changed field. Never edited or deleted.
+  db.exec(`CREATE TABLE IF NOT EXISTS activity (
+    id INTEGER PRIMARY KEY,
+    project_id INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    item_id INTEGER REFERENCES items(id),
+    actor TEXT NOT NULL,
+    action TEXT NOT NULL,
+    detail TEXT NOT NULL DEFAULT '',
+    before_state TEXT,
+    created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))
+  );
+  CREATE INDEX IF NOT EXISTS activity_project ON activity(project_id, id);
+  CREATE INDEX IF NOT EXISTS activity_item ON activity(item_id, id);`);
+  // activity.before_state: a shipment as it was before an edit, so back-to-back autosaves
+  // by one person fold into one entry (first value → latest value).
+  const activityCols = new Set(db.prepare('PRAGMA table_info(activity)').all().map((c) => c.name));
+  if (!activityCols.has('before_state')) db.exec('ALTER TABLE activity ADD COLUMN before_state TEXT');
+  // messages.sent_by: the team member who sent a team message (NULL for clients and older messages).
+  const messageCols = new Set(db.prepare('PRAGMA table_info(messages)').all().map((c) => c.name));
+  if (!messageCols.has('sent_by')) db.exec('ALTER TABLE messages ADD COLUMN sent_by TEXT');
   const itemCols = new Set(db.prepare('PRAGMA table_info(items)').all().map((c) => c.name));
   if (!itemCols.has('created_at')) {
     db.exec('ALTER TABLE items ADD COLUMN created_at TEXT');

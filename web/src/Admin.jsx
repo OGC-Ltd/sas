@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
-import { useAction, useUpload, MAX_FILE } from './api.js';
+import { useAction, useUpload, useSession, MAX_FILE } from './api.js';
+import { ActivityList, whoLabel } from './Activity.jsx';
 import { ClientLinks } from './ClientLinks.jsx';
 import { Team } from './Team.jsx';
 import { ShippingLines } from './ShippingLines.jsx';
@@ -71,7 +72,7 @@ export default function Admin({ data }) {
         </section>
 
         {managing && <ShippingLines lines={data.lines} act={act} onClose={() => setManaging(false)} />}
-        {teamOpen && <Team team={data.team || []} canSend={!!data.mail} act={act} onClose={() => setTeamOpen(false)} />}
+        {teamOpen && <Team team={data.team || []} activity={data.activity || []} canSend={!!data.mail} act={act} onClose={() => setTeamOpen(false)} />}
         {share && <ClientLinks links={data.links} mail={!!data.mail} act={act} onClose={() => setShare(false)} />}
 
         <Overview items={items} stages={stages} sites={data.sites} filter={filter} stageFilter={stageF} onManageLines={() => setManaging(true)} />
@@ -278,6 +279,7 @@ function Editor({ item, data, act, toast, open, onDelete, onClose }) {
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState(null);
   const files = useItemFiles(item, toast);
+  const me = useSession().data?.email || null;
   const preview = { ...item, ...toBody(f) };
 
   // Autosave: a valid change is saved after a short pause, with no Save button.
@@ -344,7 +346,7 @@ function Editor({ item, data, act, toast, open, onDelete, onClose }) {
         </div>
         <div className="review-head-dates">
           <span>Created {dateTimeLong(item.createdAt)}</span>
-          <span>Updated {dateTimeLong(item.updatedAt)}</span>
+          <span>Updated {dateTimeLong(item.updatedAt)}{item.history?.[0] ? ` by ${whoLabel(item.history[0].by, me)}` : ''}</span>
         </div>
       </header>
 
@@ -365,6 +367,13 @@ function Editor({ item, data, act, toast, open, onDelete, onClose }) {
           <FileList files={item.files} onOpen={files.setViewing} onRemove={files.remove} removing={files.removing} />
           <FilePicker onPick={files.add} progress={files.progress} errors={files.errors} hint="Bills of lading, assessments, release orders · up to 25 MB each" />
           {files.viewing && <FileViewer file={files.viewing} files={item.files.filter((x) => x.viewable)} onClose={() => files.setViewing(null)} />}
+        </section>
+
+        <section className="detail-sec" aria-labelledby="hist-title">
+          <div className="review-sec-head">
+            <h3 id="hist-title">History</h3><span className="small muted">Only the SAS team sees this</span>
+          </div>
+          <ActivityList entries={item.history || []} me={me} empty="No changes recorded yet. Changes are recorded from now on, with who made them." />
         </section>
       </div>
 
