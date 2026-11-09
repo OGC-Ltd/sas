@@ -144,9 +144,9 @@ A JSON API under `/api`. Everything except health and sign-in needs the session 
 | --- | --- | --- | --- |
 | `GET` | `/api/health` | anyone | Liveness check |
 | `GET` | `/api/auth/session` | anyone | Current session, if any |
-| `POST` | `/api/auth/login` | anyone | Sign in with `{ token, code }` (client) or `{ code }` (the team's backup code) |
-| `POST` | `/api/auth/email/start` | anyone | Email a sign-in code to `{ email }` if it is on the team list (same answer either way) |
-| `POST` | `/api/auth/email/verify` | anyone | Sign in with `{ email, code }` |
+| `POST` | `/api/auth/login` | anyone | Sign in with `{ code }`: a team member's or client person's own code, a client's shared code, or the backup code. `{ token, code }` checks the code against one full client link |
+| `POST` | `/api/auth/email/start` | anyone | Email a new team code to `{ email }` if it is on the team list; the old one stops working (same answer either way) |
+| `POST` | `/api/auth/client/forgot` | anyone | Email a new code to a client person's `{ email }`; the old one stops working (same answer either way) |
 | `POST` | `/api/auth/logout` | signed in | End the session |
 | `GET` | `/api/p/` | signed in | Project snapshot for this viewer |
 | `GET` | `/api/p/stream` | signed in | Server-sent events: changes, typing, presence |
@@ -158,7 +158,8 @@ A JSON API under `/api`. Everything except health and sign-in needs the session 
 | `POST` | `/api/p/items/:no/submit`, `/resubmit` | team | Send an item to the client |
 | `POST` | `/api/p/items/:no/files` | team | Upload a file (raw body, `X-File-Name` header) |
 | `GET` | `/api/p/files/:id` | signed in | Open a file; add `?download=1` to download |
-| `POST` | `/api/p/links`, `/api/p/links/:id/{expiry,revoke,reactivate,code}` | team | Manage client links |
+| `POST` | `/api/p/links`, `/api/p/links/:id/{expiry,revoke,reactivate,code,email}` | team | Manage client links; `email` adds each address as a person with their own code |
+| `POST` | `/api/p/links/:id/people/:pid/{code,remove}` | team | Give one client person a new code (emailed), or remove them |
 | `POST` | `/api/p/team`, `/api/p/team/remove` | team | Add or remove `{ email }` on the team list; removing signs that person out |
 
 Writes must be sent as `application/json`; anything else gets a `415`. A cross-site form can’t send that without a CORS preflight. File uploads are the one exception, because their required custom header forces the same preflight.
@@ -166,7 +167,7 @@ Writes must be sent as `application/json`; anything else gets a `415`. A cross-s
 ## Security
 
 - **Sign-in limits:** wrong codes are rate-limited. Five failures on one link, or ten from one IP address, lock sign-in for 15 minutes.
-- **Team sign-in codes** last 10 minutes, work once and die after 5 wrong tries. One address gets a new code at most every 30 seconds, one IP address at most 10 per 15 minutes. Asking for a code gives the same answer whether or not the email is on the team list.
+- **Personal codes:** each team member and each client person has their own 6-digit code. It keeps working (so a password manager can save it) until they ask for a new one by email, which stops the old one. Codes are unique across everyone, so the code alone says who is signing in. One address gets a new code at most every 30 seconds, one IP address at most 10 per 15 minutes, and asking gives the same answer whether or not the email is known. Sign-in with a code alone also pauses for everyone after 200 wrong codes in 15 minutes.
 - **Session cookies** are `HttpOnly` and `SameSite=Lax`, and `Secure` when `COOKIE_SECURE=1`. The database stores only a hash of each cookie.
 - **Uploaded files:**
   - Stored under random names, so nothing a user typed becomes a file path.

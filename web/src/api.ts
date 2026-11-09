@@ -53,11 +53,10 @@ export function useSession() {
 
 // Emails a client their link and code (the server sends it through Mailtrap).
 export const emailLink = (id: number, to: string[]) => call<{ sent: string[] }>(`/p/links/${id}/email`, { method: 'POST', body: { to } });
-// Team sign-in: the server emails a code to an address on the team list, then the code opens it.
+// A team member without their code: the server emails a new one to an address on the team list.
 export const emailSignInStart = (email: string) => call<{ email: string }>('/auth/email/start', { method: 'POST', body: { email } });
 // A client who forgot their code asks for a new one by email.
 export const forgotClientCode = (email: string) => call<{ email: string }>('/auth/client/forgot', { method: 'POST', body: { email } });
-export const emailSignInVerify = (email: string, code: string) => call<Session>('/auth/email/verify', { method: 'POST', body: { email, code } });
 export const login = (code: string, token?: string) => call<Session>('/auth/login', { method: 'POST', body: { code, token } });
 
 export function useLogout() {

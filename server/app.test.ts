@@ -756,9 +756,9 @@ function fakeMail() {
     }
   };
 }
-const codeIn = (mail: Sent | undefined) => mail!.text.match(/code: (\d{6})/)![1];
+const codeIn = (mail: Sent | undefined) => mail!.text.match(/code: (?:R-)?(\d{6})/)![1];
 
-test('each team member signs in with their own email; removing one leaves the rest signed in', async () => {
+test('each team member has their own code, from the invite or by email; removing one leaves the rest signed in', async () => {
   const mail = fakeMail();
   try {
     // The backup code adds the first person; they get a note saying so.
@@ -769,22 +769,27 @@ test('each team member signs in with their own email; removing one leaves the re
     assert.equal(added.status, 200, JSON.stringify(added.body));
     assert.deepEqual(added.body.added, { email: 'amina@sas.co.tz', invited: true });
     assert.deepEqual(added.body.team.map((m) => m.email), ['amina@sas.co.tz']);
-    assert.ok(mail.sent.at(-1)!.text.includes('https://sas.example.com/signin'));
+    // The invite carries Amina's own code, and it signs her in as herself, again and again.
+    assert.ok(mail.sent.at(-1)!.text.includes('https://sas.example.com'));
+    const invited = codeIn(mail.sent.at(-1));
     assert.equal((await backup('/p/team', 'POST', { email: 'amina@sas.co.tz' })).status, 409);
+    const first = await signIn(`R-${invited}`);
+    assert.deepEqual((await first('/auth/session')).body, { role: 'admin', email: 'amina@sas.co.tz', link: null });
+    await signIn(`R-${invited}`);
 
-    // Amina asks for a code and signs in with it, as herself.
+    // Without her code, she asks by email: a new one comes, and the old one stops working.
     const amina = browser();
     assert.equal((await amina('/auth/email/start', 'POST', { email: 'amina@sas.co.tz' })).status, 200);
     const code = codeIn(mail.sent.at(-1));
+    assert.notEqual(code, invited);
     assert.deepEqual(mail.sent.at(-1)!.to, [{ email: 'amina@sas.co.tz' }]);
     assert.equal((await amina('/auth/email/start', 'POST', { email: 'amina@sas.co.tz' })).body.error, 'too_soon');
-    const wrong = code === '000000' ? '111111' : '000000';
-    assert.equal((await amina('/auth/email/verify', 'POST', { email: 'amina@sas.co.tz', code: wrong })).body.error, 'wrong_code');
-    const ok = await amina('/auth/email/verify', 'POST', { email: 'amina@sas.co.tz', code });
+    assert.equal((await browser()('/auth/login', 'POST', { code: `R-${invited}` })).body.error, 'wrong_code');
+    const ok = await amina('/auth/login', 'POST', { code: `R-${code}` });
     assert.equal(ok.status, 200, JSON.stringify(ok.body));
     assert.deepEqual((await amina('/auth/session')).body, { role: 'admin', email: 'amina@sas.co.tz', link: null });
-    // A code works once.
-    assert.equal((await browser()('/auth/email/verify', 'POST', { email: 'amina@sas.co.tz', code })).body.error, 'code_expired');
+    // Signed-in places stay signed in when she gets a new code.
+    assert.equal((await first('/p')).status, 200);
 
     // A stranger gets the same answer, but no email.
     const before = mail.sent.length;
@@ -794,9 +799,7 @@ test('each team member signs in with their own email; removing one leaves the re
     // Amina adds Juma (the note names her); Juma signs in.
     await amina('/p/team', 'POST', { email: 'juma@sas.co.tz' });
     assert.match(mail.sent.at(-1)!.text, /amina@sas\.co\.tz added you/);
-    const juma = browser();
-    await juma('/auth/email/start', 'POST', { email: 'juma@sas.co.tz' });
-    assert.equal((await juma('/auth/email/verify', 'POST', { email: 'juma@sas.co.tz', code: codeIn(mail.sent.at(-1)) })).status, 200);
+    const juma = await signIn(`R-${codeIn(mail.sent.at(-1))}`);
 
     // Nobody removes themselves. Removing Juma signs him out and nobody else.
     assert.equal((await amina('/p/team/remove', 'POST', { email: 'amina@sas.co.tz' })).body.error, 'self');
@@ -842,7 +845,7 @@ test('every team change is recorded against the member who made it; RAI never se
   const member = async (email: string) => {
     const b = browser();
     await b('/auth/email/start', 'POST', { email });
-    const r = await b('/auth/email/verify', 'POST', { email, code: codeIn(mail.sent.at(-1)) });
+    const r = await b('/auth/login', 'POST', { code: `R-${codeIn(mail.sent.at(-1))}` });
     assert.equal(r.status, 200, JSON.stringify(r.body));
     return b;
   };

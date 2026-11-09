@@ -5,7 +5,7 @@ import { existsSync, mkdirSync, mkdtempSync, unlinkSync, writeFileSync } from 'n
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createHash, randomBytes, randomInt, timingSafeEqual } from 'node:crypto';
-import { mailReady, sendMail, personCodeEmail, signInEmail, teamInviteEmail, MailError } from './mail.ts';
+import { mailReady, sendMail, personCodeEmail, teamCodeEmail, MailError } from './mail.ts';
 import { tx, createClientLink, newCode, normaliseCode, linkStatus, adminDigits, DAY, DEFAULT_DAYS, projectLines } from './db.ts';
 import type { LineRow } from './db.ts';
 import type {
@@ -49,10 +49,8 @@ const MAX_IP_FAILS = 10;
 // /client takes a code alone, so it also has one limit for everyone: after 200 wrong
 // codes in 15 minutes it waits, while each client's full /c/<token> link still works.
 const MAX_CODE_ONLY_FAILS = 200;
-// Team sign-in by email: a code lasts 10 minutes and survives 5 wrong tries; one
-// address gets a new code at most every 30 seconds, one network at most 10 per 15 minutes.
-const SIGNIN_CODE_MS = 10 * 60 * 1000;
-const SIGNIN_TRIES = 5;
+// A new code by email (team or client): one address at most every 30 seconds, one
+// network at most 10 per 15 minutes.
 const SIGNIN_RESEND_MS = 30 * 1000;
 const MAX_IP_SENDS = 10;
 const EMAIL_RE = /^[^\s@,;<>]+@[^\s@,;<>]+\.[^\s@,;<>]+$/;
@@ -388,13 +386,6 @@ interface Stream {
   away: boolean;
 }
 
-// A sign-in code waiting to be entered, kept as a hash.
-interface PendingCode {
-  hash: string;
-  until: number;
-  tries: number;
-  sentAt: number;
-}
 
 export interface AppOptions {
   // The built web app, served for every non-API path when it exists.
@@ -434,8 +425,8 @@ export function createApp(db: DatabaseSync, { webDist, filesDir = mkdtempSync(jo
     return live[0] || rows[0] || null;
   };
   const onTeam = (email: string) => one<{ project_id: number }>(db, 'SELECT project_id FROM team_members WHERE email = ? ORDER BY project_id LIMIT 1', email);
-  // Sign-in codes waiting to be entered, kept in memory: a restart just means asking again.
-  const signInCodes = new Map<string, PendingCode>();
+  // When each address last had a team code emailed, for the resend wait.
+  const teamSentAt = new Map<string, number>();
   const limits = limiter();
   const app = express();
   app.disable('x-powered-by');
@@ -543,6 +534,14 @@ export function createApp(db: DatabaseSync, { webDist, filesDir = mkdtempSync(jo
         startSession(res, { role: 'admin', projectId: project.id });
         return res.json({ role: 'admin', email: null, link: null });
       }
+      // A team member's own code opens the team view as them.
+      const member = !token && one<{ project_id: number; email: string }>(db, 'SELECT project_id, email FROM team_members WHERE code = ?', code);
+      if (member) {
+        limits.clear(ipKey);
+        if (old) endSession(old.id);
+        startSession(res, { role: 'admin', projectId: member.project_id, email: member.email });
+        return res.json({ role: 'admin', email: member.email, link: null });
+      }
       // A code alone finds its person (or a link's shared code); with a full /c/<token>
       // link it must belong to that link.
       const person = one<PersonRow>(db, 'SELECT * FROM client_people WHERE code = ?', code);
@@ -617,8 +616,9 @@ export function createApp(db: DatabaseSync, { webDist, filesDir = mkdtempSync(jo
     }
   });
 
-  // Team sign-in, step 1: email a code to an address on the team list. The answer is the
-  // same whether or not the address is on the list, so the list cannot be guessed from here.
+  // A team member without their code (new device, forgot it): a new one is emailed to an
+  // address on the team list, and the old one stops working. The answer is the same
+  // whether or not the address is on the list, so the list cannot be guessed from here.
   app.post('/api/auth/email/start', async (req, res, next) => {
     try {
       if (!mailReady()) throw new HttpError(503, 'mail_off', 'Email sign-in is not set up on this server. Use the backup code.');
@@ -627,66 +627,27 @@ export function createApp(db: DatabaseSync, { webDist, filesDir = mkdtempSync(jo
       if (email.length > 254 || !EMAIL_RE.test(email)) throw new HttpError(400, 'invalid', `Check ${email}.`);
       const sendKey = `send:${req.ip}`;
       if (limits.lockedUntil(sendKey)) throw new HttpError(429, 'too_many_attempts', 'Too many codes asked for. Try again in 15 minutes.');
-      const prev = signInCodes.get(email);
-      if (prev && Date.now() - prev.sentAt < SIGNIN_RESEND_MS) {
-        const secs = Math.ceil((SIGNIN_RESEND_MS - (Date.now() - prev.sentAt)) / 1000);
+      const last = teamSentAt.get(email) ?? 0;
+      if (Date.now() - last < SIGNIN_RESEND_MS) {
+        const secs = Math.ceil((SIGNIN_RESEND_MS - (Date.now() - last)) / 1000);
         throw new HttpError(429, 'too_soon', `A code was just sent. You can ask for another in ${secs} seconds.`);
       }
       limits.fail(sendKey, MAX_IP_SENDS);
-      // A stranger's address gets an entry too, so the resend wait gives nothing away.
-      if (!onTeam(email)) signInCodes.set(email, { hash: hash(randomBytes(16).toString('hex')), until: Date.now() + SIGNIN_CODE_MS, tries: 0, sentAt: Date.now() });
-      else {
-        const code = String(randomInt(0, 1000000)).padStart(6, '0');
-        const base = (process.env.BASE_URL || `${req.protocol}://${req.get('host')}`).replace(/\/$/, '');
+      // A stranger's address waits too, so the resend wait gives nothing away.
+      teamSentAt.set(email, Date.now());
+      if (teamSentAt.size > 1000) for (const [k, t] of teamSentAt) if (Date.now() - t > SIGNIN_RESEND_MS) teamSentAt.delete(k);
+      const member = onTeam(email);
+      if (member) {
+        const code = newCode(db);
+        db.prepare('UPDATE team_members SET code = ? WHERE email = ?').run(code, email);
         try {
-          await sendMail({ to: [email], ...signInEmail(code, `${base}/signin`), category: 'sign-in' });
+          await sendMail({ to: [email], ...teamCodeEmail(`R-${code}`, baseUrl(req)), category: 'sign-in' });
         } catch (e) {
           if (e instanceof MailError) throw new HttpError(502, 'mail_failed', e.message);
           throw e;
         }
-        signInCodes.set(email, { hash: hash(code), until: Date.now() + SIGNIN_CODE_MS, tries: 0, sentAt: Date.now() });
-        if (signInCodes.size > 1000) for (const [k, v] of signInCodes) if (v.until < Date.now()) signInCodes.delete(k);
       }
       res.json({ email });
-    } catch (e) {
-      next(e);
-    }
-  });
-
-  // Step 2: the code from the email opens the team view as that person.
-  app.post('/api/auth/email/verify', (req, res, next) => {
-    try {
-      const ipKey = `ip:${req.ip}`;
-      const until = limits.lockedUntil(ipKey);
-      if (until) {
-        const mins = Math.max(1, Math.ceil((until - Date.now()) / 60000));
-        throw new HttpError(429, 'too_many_attempts', `Too many wrong codes. Try again in ${mins} minute${mins === 1 ? '' : 's'}.`);
-      }
-      const email = cleanEmail(req.body?.email);
-      const code = String(req.body?.code ?? '').replace(/\D/g, '');
-      if (code.length !== 6) throw new HttpError(400, 'invalid', 'Enter the 6 digits from the email.');
-      const pending = signInCodes.get(email);
-      if (!pending || pending.until < Date.now()) {
-        signInCodes.delete(email);
-        throw new HttpError(401, 'code_expired', 'That code has expired. Ask for a new one.');
-      }
-      if (!same(hash(code), pending.hash)) {
-        limits.fail(ipKey, MAX_IP_FAILS);
-        pending.tries += 1;
-        if (pending.tries >= SIGNIN_TRIES) {
-          signInCodes.delete(email);
-          throw new HttpError(401, 'code_expired', 'Too many wrong tries. Ask for a new code.');
-        }
-        throw new HttpError(401, 'wrong_code', 'That code doesn’t match. Check the email and try again.');
-      }
-      signInCodes.delete(email);
-      const member = onTeam(email);
-      if (!member) throw new HttpError(403, 'not_on_team', 'This email is no longer on the team list.');
-      limits.clear(ipKey);
-      const old = loadSession(req);
-      if (old) endSession(old.id);
-      startSession(res, { role: 'admin', projectId: member.project_id, email });
-      res.json({ role: 'admin', email, link: null });
     } catch (e) {
       next(e);
     }
@@ -1544,13 +1505,14 @@ export function createApp(db: DatabaseSync, { webDist, filesDir = mkdtempSync(jo
         throw new HttpError(409, 'exists', `${email} is already on the team.`);
       }
       const by = loadSession(req)?.email || null;
-      db.prepare('INSERT INTO team_members (project_id, email, added_by) VALUES (?, ?, ?)').run(req.projectId, email, by);
+      // Their own code comes with the invite, so they can sign in straight away.
+      const code = newCode(db);
+      db.prepare('INSERT INTO team_members (project_id, email, added_by, code) VALUES (?, ?, ?, ?)').run(req.projectId, email, by, code);
       log(req, 'Added team member', email);
       let invited = false;
       if (mailReady()) {
-        const base = (process.env.BASE_URL || `${req.protocol}://${req.get('host')}`).replace(/\/$/, '');
         try {
-          await sendMail({ to: [email], ...teamInviteEmail(by, `${base}/signin`), category: 'team-invite' });
+          await sendMail({ to: [email], ...teamCodeEmail(`R-${code}`, baseUrl(req), by), category: 'team-invite' });
           invited = true;
         } catch (e) {
           if (!(e instanceof MailError)) throw e;
@@ -1570,7 +1532,6 @@ export function createApp(db: DatabaseSync, { webDist, filesDir = mkdtempSync(jo
     const gone = db.prepare('DELETE FROM team_members WHERE project_id = ? AND email = ?').run(req.projectId, email);
     if (!gone.changes) throw new HttpError(404, 'not_found', `${email || 'That email'} is not on the team.`);
     db.prepare("UPDATE sessions SET ended_at = strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE role = 'admin' AND email = ? AND ended_at IS NULL").run(email);
-    signInCodes.delete(email);
     log(req, 'Removed team member', email);
   }));
 

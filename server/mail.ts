@@ -43,38 +43,29 @@ export async function sendMail({ to, subject, text, html, category }: Mail): Pro
 const esc = (s: unknown) => String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c] ?? c);
 const day = (iso: string) => new Date(iso).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'Africa/Dar_es_Salaam' });
 
-// A team member's one-time sign-in code.
 // The words of one email, as plain text and simple HTML.
 type Message = Pick<Mail, 'subject' | 'text' | 'html'>;
 
-export function signInEmail(code: string, url: string): Message {
-  const subject = `${code} is your SAS Logistics sign-in code`;
+// A team member's own code: in the invite when they join, or when they ask for a new one.
+// It keeps working until they ask again, so they can save it in a password manager.
+export function teamCodeEmail(code: string, url: string, invitedBy?: string | null): Message {
+  const invite = invitedBy !== undefined;
+  const who = invitedBy ? `${invitedBy} added you` : 'You were added';
+  const subject = invite ? 'You have been added to the SAS Logistics shipment tracker' : 'Your SAS Logistics team code';
+  const lead = invite ? `${who} to the SAS Logistics team on the shipment tracker.` : 'Here is your new team code. Your old one has stopped working.';
   const text = [
-    `Your sign-in code: ${code}`, '',
-    'Enter it on the sign-in page within 10 minutes.', url, '',
-    'If you did not try to sign in, ignore this email.'
+    lead, '',
+    `Your team code: ${code}`, '',
+    `Sign in at ${url}: choose SAS team, then enter the code. Save it in your password manager; it keeps working until you ask for a new one.`, '',
+    ...(invite ? [] : ['If you did not ask for a new code, tell a colleague on the team.'])
   ].join('\n');
   const html = `<div style="font-family:Arial,Helvetica,sans-serif;font-size:15px;line-height:1.5;color:#1a1a1a;max-width:520px">
-<p>Your SAS Logistics sign-in code:</p>
+<p>${esc(lead)}</p>
+<p>Your team code:</p>
 <p><strong style="font-family:Consolas,monospace;font-size:24px;letter-spacing:4px">${esc(code)}</strong></p>
-<p>Enter it on the sign-in page within 10 minutes.</p>
-<p style="font-size:13px;color:#555">If you did not try to sign in, ignore this email.</p>
-</div>`;
-  return { subject, text, html };
-}
-
-// Sent when someone is added to the team list.
-export function teamInviteEmail(by: string | null, url: string): Message {
-  const subject = 'You have been added to the SAS Logistics shipment tracker';
-  const who = by ? `${by} added you` : 'You were added';
-  const text = [
-    `${who} to the SAS Logistics team on the shipment tracker.`, '',
-    `Sign in at ${url} with this email address. We email you a code each time; there is no password.`
-  ].join('\n');
-  const html = `<div style="font-family:Arial,Helvetica,sans-serif;font-size:15px;line-height:1.5;color:#1a1a1a;max-width:520px">
-<p>${esc(who)} to the SAS Logistics team on the shipment tracker.</p>
 <p><a href="${esc(url)}" style="display:inline-block;padding:10px 18px;background:#c8102e;color:#fff;text-decoration:none;border-radius:4px;font-weight:600">Sign in</a></p>
-<p style="font-size:13px;color:#555">Sign in with this email address. We email you a code each time; there is no password.</p>
+<p>Choose SAS team, then enter the code. Save it in your password manager; it keeps working until you ask for a new one.</p>
+${invite ? '' : '<p style="font-size:13px;color:#555">If you did not ask for a new code, tell a colleague on the team.</p>'}
 </div>`;
   return { subject, text, html };
 }

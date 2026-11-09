@@ -235,6 +235,9 @@ function migrate(db: DatabaseSync) {
     UNIQUE (project_id, email)
   )`);
   if (!columns(db, 'sessions').has('email')) db.exec('ALTER TABLE sessions ADD COLUMN email TEXT');
+  // Each team member's own code: it stays the same (so a password manager can keep it)
+  // until they ask for a new one by email. NULL until they first get one.
+  if (!columns(db, 'team_members').has('code')) db.exec('ALTER TABLE team_members ADD COLUMN code TEXT');
   // The people at a client: each has their own code, so one can be reset or removed
   // without touching the others. An address belongs to one client.
   db.exec(`CREATE TABLE IF NOT EXISTS client_people (
@@ -483,11 +486,13 @@ export function newToken(): string {
 }
 
 // A client signs in at /client with their code alone, so the code is what finds their
-// link: a new one is never the backup code's digits, another link's code or a person's code.
+// link: a new one is never the backup code's digits, nor any link's, client person's or team member's code.
 export function newCode(db?: DatabaseSync): string {
   const taken = new Set([adminDigits()]);
   if (db) {
-    const people = db.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'client_people'").get() ? ' UNION SELECT code FROM client_people' : '';
+    const has = (t: string) => !!db.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = ?").get(t);
+    const people = (has('client_people') ? ' UNION SELECT code FROM client_people' : '')
+      + (has('team_members') && columns(db, 'team_members').has('code') ? ' UNION SELECT code FROM team_members WHERE code IS NOT NULL' : '');
     for (const r of db.prepare(`SELECT code FROM links WHERE code IS NOT NULL UNION SELECT admin_code FROM projects WHERE admin_code IS NOT NULL${people}`).all() as { code: string }[]) taken.add(r.code);
   }
   let c: string;

@@ -218,7 +218,6 @@ li.tl-now .tl-dot { background: var(--accent); border-color: var(--accent); colo
 .team-empty, .team-backup { margin-top: 8px; }
 /* Sign-in page: the email and one-time-code fields, and the small text buttons under them. */
 .gate-field input.gate-text { padding-left: 12px; font-family: inherit; letter-spacing: 0; }
-.gate-field input.gate-otp { padding-left: 12px; font-size: 20px; letter-spacing: 0.3em; }
 .gate-email { font-weight: 600; overflow-wrap: anywhere; }
 .gate-ok { display: flex; align-items: center; gap: 6px; background: var(--ok-bg, var(--sunk)); color: var(--ok-fg); }
 .gate-alt { display: flex; justify-content: space-between; gap: 12px; flex-wrap: wrap; margin-top: 14px; }
