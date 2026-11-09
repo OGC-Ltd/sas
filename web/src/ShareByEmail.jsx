@@ -7,8 +7,6 @@ import { emailLink } from './api.js';
 // sheet takes the recipient's email and sends it from the server (Mailtrap). Without
 // email on the server, it opens a ready-to-send draft in a mail app, Gmail or Outlook.
 const EMAIL = /^[^\s@,;]+@[^\s@,;]+\.[^\s@,;]+$/;
-const remembered = (id) => { try { return localStorage.getItem(`sas.share.${id}`) || ''; } catch { return ''; } };
-const remember = (id, v) => { try { localStorage.setItem(`sas.share.${id}`, v); } catch { /* private mode */ } };
 
 export function accessMessage(link, url) {
   const subject = 'Your SAS Logistics shipment tracker access';
@@ -30,7 +28,8 @@ export function accessMessage(link, url) {
 
 export function ShareByEmail({ link, url, copied, canSend, onClose }) {
   const ref = useRef();
-  const [to, setTo] = useState(() => remembered(link.id));
+  // Starts empty and clears after each send, so an address never carries over by mistake.
+  const [to, setTo] = useState('');
   const [tried, setTried] = useState(false);
   const [sending, setSending] = useState(false);
   const [result, setResult] = useState(null);
@@ -52,7 +51,8 @@ export function ShareByEmail({ link, url, copied, canSend, onClose }) {
   const go = (e) => {
     setTried(true);
     if (error) { e.preventDefault(); return; }
-    remember(link.id, recipients);
+    // Clear once the browser has taken the link with the addresses in it.
+    setTimeout(() => { setTo(''); setTried(false); }, 0);
   };
   const send = async (e) => {
     e.preventDefault();
@@ -62,7 +62,8 @@ export function ShareByEmail({ link, url, copied, canSend, onClose }) {
     setResult(null);
     try {
       const r = await emailLink(link.id, list);
-      remember(link.id, recipients);
+      setTo('');
+      setTried(false);
       setResult({ ok: true, text: `Sent to ${r.sent.join(', ')}.` });
     } catch (err) {
       setResult({ ok: false, text: err.message });
@@ -89,7 +90,7 @@ export function ShareByEmail({ link, url, copied, canSend, onClose }) {
             <label className="label" htmlFor="mail-to">Send to</label>
             <input id="mail-to" type="email" multiple className="field" value={to} autoFocus autoComplete="email"
               placeholder="name@company.com" aria-invalid={tried && !!error} aria-describedby="mail-to-hint"
-              onChange={(e) => { setTo(e.target.value); setResult(null); }} />
+              onChange={(e) => setTo(e.target.value)} />
             {tried && error
               ? <p id="mail-to-hint" role="alert" className="field-err">{error}</p>
               : <p id="mail-to-hint" className="small muted mail-hint">Separate several addresses with commas.</p>}
@@ -108,7 +109,7 @@ export function ShareByEmail({ link, url, copied, canSend, onClose }) {
           {canSend ? (
             <>
               <a className="btn btn-s" href={targets.app} onClick={go}>Use my email app</a>
-              <button type="submit" className="btn btn-p" disabled={sending} aria-busy={sending}>{Icon.send(16)}{sending ? 'Sending…' : result?.ok ? 'Send again' : 'Send email'}</button>
+              <button type="submit" className="btn btn-p" disabled={sending} aria-busy={sending}>{Icon.send(16)}{sending ? 'Sending…' : 'Send email'}</button>
             </>
           ) : (
             <>

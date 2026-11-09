@@ -6,9 +6,10 @@ const EMAIL = /^[^\s@,;<>]+@[^\s@,;<>]+\.[^\s@,;<>]+$/;
 
 // Reset the SAS team's own sign-in code. The server emails the new code first and only
 // then switches to it, so a failed email leaves the old code working.
-export function TeamCode({ email: savedEmail, canSend, onClose }) {
+export function TeamCode({ canSend, onClose }) {
   const ref = useRef();
-  const [email, setEmail] = useState(savedEmail || '');
+  // Starts empty and clears once the code is sent.
+  const [email, setEmail] = useState('');
   const [tried, setTried] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState(null);
@@ -27,6 +28,8 @@ export function TeamCode({ email: savedEmail, canSend, onClose }) {
     setError(null);
     try {
       setDone(await resetTeamCode(value));
+      setEmail('');
+      setTried(false);
     } catch (err) {
       setError(err.message);
     } finally {

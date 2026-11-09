@@ -1491,6 +1491,7 @@ li.tl-now .tl-dot { background: var(--accent); border-color: var(--accent); colo
 .sites-head-tools { display: inline-flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .lines-manage { padding: 0 12px; }
 .lines-sheet { width: min(560px, calc(100vw - 32px)); }
+@media (max-width: 520px) { .lines-sheet { width: 100vw; } }
 .lines-add { padding: 16px 24px 4px; }
 .lines-add-row { display: flex; gap: 8px; margin-top: 6px; }
 .lines-add-row .field { margin-top: 0; flex: 1; min-width: 0; }
@@ -1544,3 +1545,41 @@ li.tl-now .tl-dot { background: var(--accent); border-color: var(--accent); colo
 .tc-ok { display: flex; align-items: center; gap: 6px; color: var(--ok-fg); font-size: 14px; font-weight: 500; overflow-wrap: anywhere; }
 .tc-code-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 12px 14px; background: var(--surface-2); border: 1px solid var(--rule); border-radius: var(--radius); }
 .tc-code { font-family: ui-monospace, Consolas, monospace; font-size: 22px; font-weight: 600; letter-spacing: 0.06em; }
+
+/* ---- Small screens ---------------------------------------------------------------------
+ * Placed last so it wins over the brand overrides above (.ov there resets the columns). */
+.hero-actions { display: flex; gap: 8px; flex-wrap: wrap; }
+@media (min-width: 721px) and (max-width: 1023px) {
+  /* Tablet: the total across the top, the four phases in one row, so no tile sits alone. */
+  .ov { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+  .ov > .tile-total { grid-column: 1 / -1; }
+}
+@media (max-width: 720px) {
+  /* Phase tiles two to a row, the total across the top. */
+  .ov { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+  .ov-main, .ov > .tile-total { grid-column: 1 / -1; }
+  /* Phase tabs stay on one line and swipe sideways instead of wrapping into rows. */
+  .tabbar { flex-wrap: nowrap; }
+  .tabs { flex-wrap: nowrap; gap: 20px; overflow-x: auto; overscroll-behavior-x: contain; scrollbar-width: none; min-width: 0; flex: 1 1 auto; }
+  .tabs::-webkit-scrollbar { display: none; }
+  .tab { flex: 0 0 auto; white-space: nowrap; }
+}
+@media (max-width: 520px) {
+  .tile { padding: 14px 16px; gap: 6px; justify-content: flex-start; }
+  .tile-value { font-size: 28px; }
+  /* New shipment on top across the width; the two access buttons share the row below. */
+  .hero-actions { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); width: 100%; }
+  .hero-actions .btn { justify-content: center; min-width: 0; }
+  .hero-actions .btn-p { grid-column: 1 / -1; order: -1; }
+}
+/* Consignment and shipping line: long line names need the full width on a phone. */
+@media (max-width: 520px) { .pair-stack-sm { grid-template-columns: minmax(0, 1fr); } }
+.mail-foot a.btn-s, .mail-foot a.btn-s:visited { color: var(--ink); }
+/* Narrow phones: the access badge keeps only its lock (aria-label still names the view),
+ * so the brand name is not covered; the name itself trims rather than spilling. */
+.brand-name { overflow: hidden; text-overflow: ellipsis; }
+@media (max-width: 400px) {
+  .topbar-inner { gap: 10px; }
+  .access-role { padding: 0 4px; }
+  .access-role > span:last-child { display: none; }
+}

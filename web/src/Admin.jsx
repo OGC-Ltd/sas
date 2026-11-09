@@ -63,7 +63,7 @@ export default function Admin({ data }) {
               {plural(items.length, 'shipment')} on {plural(data.sites.length, 'shipping line')}. Keep each stage, status and charge current; RAI sees every save at once.
             </p>
           </div>
-          <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+          <div className="hero-actions">
             <button className="btn btn-s" onClick={() => setShare(true)} aria-haspopup="dialog" style={{ padding: '0 14px' }}>{Icon.link()}Client access</button>
             <button className="btn btn-s" onClick={() => setTeamCode(true)} aria-haspopup="dialog" style={{ padding: '0 14px' }}>{Icon.lock(14)}Team code</button>
             <button className="btn btn-p" onClick={() => setAdding(true)} style={{ padding: '0 14px' }}>{Icon.plus()}New shipment</button>
@@ -71,7 +71,7 @@ export default function Admin({ data }) {
         </section>
 
         {managing && <ShippingLines lines={data.lines} act={act} onClose={() => setManaging(false)} />}
-        {teamCode && <TeamCode email={data.adminEmail} canSend={!!data.mail} onClose={() => setTeamCode(false)} />}
+        {teamCode && <TeamCode canSend={!!data.mail} onClose={() => setTeamCode(false)} />}
         {share && <ClientLinks links={data.links} mail={!!data.mail} act={act} onClose={() => setShare(false)} />}
 
         <Overview items={items} stages={stages} sites={data.sites} filter={filter} stageFilter={stageF} onManageLines={() => setManaging(true)} />
@@ -184,7 +184,7 @@ function ShipmentFields({ f, set, data, tried, idp, reached = -1 }) {
   const setCharge = (i, k) => (e) => set({ ...f, charges: f.charges.map((c, j) => (j === i ? { ...c, [k]: e.target.value } : c)) });
   return (
     <>
-      <div className="sheet-pair">
+      <div className="sheet-pair pair-stack-sm">
         <div>
           <label className="label" htmlFor={`${idp}-title`}>Consignment number</label>
           <input id={`${idp}-title`} className="field mono-field" value={f.title} onChange={field('title')} autoComplete="off" spellCheck={false}
