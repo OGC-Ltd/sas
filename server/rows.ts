@@ -27,6 +27,15 @@ export type LinkRow = {
   revoked_at: string | null;
 };
 
+export type PersonRow = {
+  id: number;
+  link_id: number;
+  email: string;
+  code: string;
+  created_at: string;
+  last_used_at: string | null;
+};
+
 // A session joined to its link (all link columns are NULL for a team session).
 export type SessionRow = {
   id: number;
@@ -35,6 +44,7 @@ export type SessionRow = {
   project_id: number;
   link_id: number | null;
   email: string | null;
+  person_id: number | null;
   created_at: string;
   last_seen_at: string;
   ended_at: string | null;

@@ -80,23 +80,28 @@ export function teamInviteEmail(by: string | null, url: string): Message {
 }
 
 // The access email: the same words the Share sheet shows, as text and simple HTML.
-export function accessEmail({ label, code, expiresAt }: { label: string; code: string; expiresAt: string }, url: string): Message {
-  const subject = 'Your SAS Logistics shipment tracker access';
+// A person's own code, sent when the team shares access with them, resets it, or
+// they ask for a new one because they forgot it.
+export function personCodeEmail({ label, code, expiresAt, reason }: { label: string; code: string; expiresAt: string; reason: 'shared' | 'reset' | 'forgot' }, url: string): Message {
+  const subject = reason === 'shared' ? 'Your SAS Logistics shipment tracker access' : 'Your new SAS Logistics access code';
   const until = day(expiresAt);
+  const lead = reason === 'shared'
+    ? `You can follow ${label}'s shipments with SAS Logistics here:`
+    : reason === 'forgot' ? 'Here is your new access code. Your old one has stopped working.' : 'SAS Logistics gave you a new access code. Your old one has stopped working.';
   const text = [
-    `Hello ${label},`, '',
-    'You can follow your shipments with SAS Logistics here:', url, '',
-    `Access code: ${code}`, `Valid until ${until}.`, '',
-    'Open the link, then enter the code when asked.', '',
+    lead, url, '',
+    `Your access code: ${code}`, `Valid until ${until}. This code is yours alone; please don't share it.`, '',
+    'Open the link, choose Client, then enter the code.', '',
+    ...(reason === 'forgot' ? ['If you did not ask for a new code, tell SAS Logistics.', ''] : []),
     'SAS Logistics'
   ].join('\n');
   const html = `<div style="font-family:Arial,Helvetica,sans-serif;font-size:15px;line-height:1.5;color:#1a1a1a;max-width:520px">
-<p>Hello ${esc(label)},</p>
-<p>You can follow your shipments with SAS Logistics here:</p>
+<p>${esc(lead)}</p>
 <p><a href="${esc(url)}" style="display:inline-block;padding:10px 18px;background:#c8102e;color:#fff;text-decoration:none;border-radius:4px;font-weight:600">Open the shipment tracker</a></p>
 <p style="font-size:13px;color:#555;word-break:break-all">${esc(url)}</p>
-<p>Access code: <strong style="font-family:Consolas,monospace;font-size:17px;letter-spacing:1px">${esc(code)}</strong><br>Valid until ${esc(until)}.</p>
-<p>Open the link, then enter the code when asked.</p>
+<p>Your access code: <strong style="font-family:Consolas,monospace;font-size:17px;letter-spacing:1px">${esc(code)}</strong><br>Valid until ${esc(until)}. This code is yours alone; please don't share it.</p>
+<p>Open the link, choose Client, then enter the code.</p>
+${reason === 'forgot' ? '<p style="font-size:13px;color:#555">If you did not ask for a new code, tell SAS Logistics.</p>' : ''}
 <p>SAS Logistics</p>
 </div>`;
   return { subject, text, html };

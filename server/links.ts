@@ -27,6 +27,6 @@ if (i >= 0) {
 }
 for (const l of db.prepare("SELECT * FROM links WHERE project_id = ? AND role = 'client' ORDER BY id").all(project.id) as LinkRow[]) {
   const until = l.expires_at ? l.expires_at.slice(0, 10) : 'never';
-  console.log(`${l.label}: ${base}/client  code R-${l.code}  (full link ${base}/c/${l.token})  ${linkStatus(l)}, expires ${until}`);
+  console.log(`${l.label}: ${base}  shared code R-${l.code}  (full link ${base}/c/${l.token})  ${linkStatus(l)}, expires ${until}`);
 }
 console.log('\nAdmin: open the site and enter the admin code (ADMIN_CODE, default R-200288).');

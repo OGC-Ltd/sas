@@ -9,17 +9,14 @@ import Admin from './Admin';
 import './styles/main.scss';
 import type { Session } from '../../shared/api';
 
-// /client is where clients sign in: their code alone says whose link it is.
-// /c/<token> is a client's full link (older shares); it asks for that link's code.
-// /signin is the team's sign-in page. Signed-in views live at /.
+// Everyone signs in at the main address, on a Client or SAS team tab. /client and
+// /signin open on that tab; /c/<token> is a client's full link from older shares.
 const SIGNIN = '/signin';
 const CLIENT = '/client';
-// A browser a client signed in on goes back to /client when signed out, not the team page.
-const WAS_CLIENT = 'sas:was-client';
-const remember = (client: boolean) => {
-  try { if (client) localStorage.setItem(WAS_CLIENT, '1'); else localStorage.removeItem(WAS_CLIENT); } catch { /* storage off */ }
-};
-const wasClient = () => { try { return localStorage.getItem(WAS_CLIENT) === '1'; } catch { return false; } };
+// The tab this browser last signed in on, so a signed-out page opens on it.
+const WHO = 'sas:who';
+const remember = (who: 'client' | 'team') => { try { localStorage.setItem(WHO, who); } catch { /* storage off */ } };
+const lastWho = () => { try { return localStorage.getItem(WHO) === 'team' ? 'team' : 'client'; } catch { return 'client'; } };
 const go = (path: string) => { if (window.location.pathname !== path) window.history.replaceState(null, '', path); };
 function linkToken(pathname: string) {
   const m = /^\/c\/([A-Za-z0-9]{8,64})\/?$/.exec(pathname);
@@ -49,12 +46,12 @@ function App() {
   // Signed in for a different client link than the one opened: ask for this link's code.
   const otherLink = token && s.role === 'client' && s.link?.token !== token;
   if (!s.role || otherLink) {
-    const client = !token && (window.location.pathname === CLIENT || (window.location.pathname !== SIGNIN && wasClient()));
-    if (!token) go(client ? CLIENT : SIGNIN);
-    return <Gate key={client ? 'client' : 'team'} token={token} client={client} notice={s.role ? null : s.ended}
+    const path = window.location.pathname;
+    const tab = token || path === CLIENT ? 'client' : path === SIGNIN ? 'team' : lastWho();
+    return <Gate key={tab} token={token} tab={tab} notice={s.role ? null : s.ended}
       onEnter={(next: Session) => qc.setQueryData<Session>(sessionKey, next)} />;
   }
-  remember(s.role === 'client');
+  remember(s.role === 'client' ? 'client' : 'team');
   if (!token || s.role === 'admin') go('/');
   return <Review />;
 }

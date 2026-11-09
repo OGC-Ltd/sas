@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { login, emailSignInStart, emailSignInVerify } from './api';
+import { login, emailSignInStart, emailSignInVerify, forgotClientCode } from './api';
 import { Icon } from './ui';
 import type { FormEvent } from 'react';
 import type { Session, SignedOutReason } from '../../shared/api';
@@ -13,6 +13,9 @@ const EMAIL = /^[^\s@,;<>]+@[^\s@,;<>]+\.[^\s@,;<>]+$/;
    "Check your email" instead of asking for the email again. Storage can be off. */
 const LAST_EMAIL = 'sas:signin-email';
 const PENDING = 'sas:signin-pending';
+// A client's email, once they asked for a new code: filled in next time, and the name a
+// password manager saves their code under.
+const CLIENT_EMAIL = 'sas:client-email';
 const CODE_MS = 10 * 60 * 1000;
 const store = {
   get(key: string) { try { return localStorage.getItem(key); } catch { return null; } },
@@ -38,26 +41,28 @@ const NOTICES: Record<SignedOutReason, string> = {
  * states: default · hover · focus · active · disabled (fewer than 6 digits) · loading (Checking…) · error (inline alert) · success (opens the review)
  * pre-emit critique: P4 H5 E4 S4 R5 V4
  */
-// token: the client link this page was opened from, or null on the plain sign-in page.
-// A client link asks for its access code. The plain page is the SAS team's: their email,
-// then the code emailed to it; the backup code stays one click away.
+// One sign-in page at the main address, with a tab for each kind of visitor:
+// Client — their own access code, or a new one by email if they forgot it.
+// SAS team — their work email and the code emailed to it; the backup code one click away.
+// A full client link (/c/<token>, older shares) shows only the Client tab.
+type Mode = 'code' | 'forgot' | 'email' | 'backup';
 interface GateProps {
   // The client link this page was opened from, or null on the plain sign-in page.
   token: string | null;
-  // /client: a client signing in with their code alone.
-  client?: boolean;
+  // The tab to open on.
+  tab?: 'client' | 'team';
   // Why this browser is signed out, if it was signed in before.
   notice?: SignedOutReason | null;
   onEnter: (session: Session) => void;
 }
 
-export function Gate({ token, client, notice, onEnter }: GateProps) {
-  const [mode, setModeState] = useState<'link' | 'email' | 'backup'>(token || client ? 'link' : 'email');
-  // The address follows the page: /client for a client's code, /signin for the team.
-  const setMode = (m: 'link' | 'email' | 'backup') => {
-    if (!token) window.history.replaceState(null, '', m === 'link' ? '/client' : '/signin');
-    setModeState(m);
-  };
+export function Gate({ token, tab = 'client', notice, onEnter }: GateProps) {
+  const [mode, setMode] = useState<Mode>(token || tab === 'client' ? 'code' : 'email');
+  const client = mode === 'code' || mode === 'forgot';
+  // The address stays the main one: /client and /signin only pick the first tab.
+  useEffect(() => { if (!token && window.location.pathname !== '/') window.history.replaceState(null, '', '/'); }, [token]);
+  const pick = (to: 'client' | 'team') => { if (to === 'client' ? !client : client) setMode(to === 'client' ? 'code' : 'email'); };
+
   return (
     <div className="gate">
       <main className="gate-card" aria-labelledby="gate-title">
@@ -67,22 +72,25 @@ export function Gate({ token, client, notice, onEnter }: GateProps) {
           <span className="gate-brand-ctx">Shipment tracker</span>
         </header>
 
-        <div className="gate-body">
-          {mode === 'email'
-            ? <EmailSignIn notice={notice} onEnter={onEnter} />
-            : <CodeSignIn token={token} backup={mode === 'backup'} notice={notice} onEnter={onEnter} />}
+        {!token && (
+          <div className="gate-tabs" role="tablist" aria-label="Sign in as">
+            <button type="button" role="tab" id="gate-tab-client" className="gate-tab" aria-selected={client} aria-controls="gate-panel"
+              onClick={() => pick('client')}>Client</button>
+            <button type="button" role="tab" id="gate-tab-team" className="gate-tab" aria-selected={!client} aria-controls="gate-panel"
+              onClick={() => pick('team')}>SAS team</button>
+          </div>
+        )}
+
+        <div className="gate-body" id="gate-panel" role={token ? undefined : 'tabpanel'} aria-labelledby={token ? undefined : client ? 'gate-tab-client' : 'gate-tab-team'}>
+          {mode === 'email' ? <EmailSignIn notice={notice} onEnter={onEnter} />
+            : mode === 'forgot' ? <ForgotCode onDone={() => setMode('code')} />
+              : <CodeSignIn token={token} backup={mode === 'backup'} notice={notice} onEnter={onEnter} onForgot={() => setMode('forgot')} />}
         </div>
 
         <footer className="gate-card-foot">
           <span className="gate-lock" aria-hidden="true">{Icon.lock(14)}</span>
-          {mode === 'link' ? (
+          {client ? <p>Your code is yours alone. No code yet? Ask SAS Logistics.</p> : (
             <p>
-              No code? Ask SAS Logistics for one.
-              {!token && <>{' '}<button type="button" className="gate-link" onClick={() => setMode('email')}>SAS team sign-in</button></>}
-            </p>
-          ) : (
-            <p>
-              <button type="button" className="gate-link" onClick={() => setMode('link')}>RAI: enter your access code</button>{' · '}
               {mode === 'email'
                 ? <button type="button" className="gate-link" onClick={() => setMode('backup')}>Use the backup code</button>
                 : <button type="button" className="gate-link" onClick={() => setMode('email')}>Sign in with email</button>}
@@ -199,7 +207,7 @@ function EmailSignIn({ notice, onEnter }: Omit<GateProps, 'token'>) {
 }
 
 // A client link's access code, or the team's backup code.
-function CodeSignIn({ token, backup, notice, onEnter }: GateProps & { backup: boolean }) {
+function CodeSignIn({ token, backup, notice, onEnter, onForgot }: GateProps & { backup: boolean; onForgot: () => void }) {
   const [digits, setDigits] = useState('');
   const [shown, setShown] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -223,13 +231,13 @@ function CodeSignIn({ token, backup, notice, onEnter }: GateProps & { backup: bo
       <h1 id="gate-title">{backup ? 'Backup code' : 'Enter your access code'}</h1>
       <p className="gate-lede">{backup
         ? 'For when email sign-in is unavailable. Whoever runs the server has it.'
-        : 'SAS Logistics sent it to you. It opens your shipment tracker.'}</p>
+        : 'SAS Logistics emailed it to you. It opens your shipment tracker.'}</p>
       {notice && !backup && <p className="gate-notice" role="status">{NOTICES[notice]}</p>}
 
       {/* These codes stay the same, so the form reads as a sign-in a password manager
           (Google, Microsoft Edge, iCloud) offers to save and fill next time. */}
       <form className="gate-form" onSubmit={submit} noValidate>
-        <input type="text" name="username" autoComplete="username" value={backup ? 'SAS backup code' : 'SAS client access'} readOnly hidden />
+        <input type="text" name="username" autoComplete="username" value={backup ? 'SAS backup code' : store.get(CLIENT_EMAIL) || 'SAS client access'} readOnly hidden />
         <label className="label" htmlFor="gate-code">{backup ? 'Backup code' : 'Access code'}</label>
         <div className={err ? 'gate-field is-error' : 'gate-field'}>
           <span className="gate-prefix" aria-hidden="true">R-</span>
@@ -257,6 +265,68 @@ function CodeSignIn({ token, backup, notice, onEnter }: GateProps & { backup: bo
         <button type="submit" className="btn gate-submit" disabled={busy || digits.length !== 6} aria-busy={busy}>
           {busy ? 'Checking…' : 'Continue'}
         </button>
+        {!backup && (
+          <div className="gate-alt">
+            <button type="button" className="gate-link" onClick={onForgot}>Forgot your code?</button>
+          </div>
+        )}
+      </form>
+    </>
+  );
+}
+
+// A client who forgot their code: their email gets a new one, and the old one stops working.
+function ForgotCode({ onDone }: { onDone: () => void }) {
+  const [email, setEmail] = useState(() => store.get(CLIENT_EMAIL) || '');
+  const [sentTo, setSentTo] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState<string | null>(null);
+  const value = email.trim();
+
+  const ask = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!EMAIL.test(value)) return setErr(value ? `Check ${value}.` : 'Enter your email address.');
+    setBusy(true);
+    setErr(null);
+    try {
+      const r = await forgotClientCode(value);
+      store.set(CLIENT_EMAIL, r.email);
+      setSentTo(r.email);
+    } catch (x) {
+      setErr((x as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  if (sentTo) {
+    return (
+      <>
+        <h1 id="gate-title">Check your email</h1>
+        <p className="gate-lede">If <b className="gate-email">{sentTo}</b> has access, a new code is on its way. Your old code has stopped working.</p>
+        <button type="button" className="btn gate-submit" onClick={onDone} autoFocus>Enter the new code</button>
+        <p className="gate-msg">Not there after a few minutes? Check spam, or ask SAS Logistics.</p>
+      </>
+    );
+  }
+  return (
+    <>
+      <h1 id="gate-title">Forgot your code?</h1>
+      <p className="gate-lede">Enter the email SAS Logistics sent your code to. We’ll email you a new one.</p>
+      <form className="gate-form" onSubmit={ask} noValidate>
+        <label className="label" htmlFor="gate-forgot">Your email</label>
+        <div className={err ? 'gate-field is-error' : 'gate-field'}>
+          <input id="gate-forgot" type="email" className="gate-text" name="username" autoComplete="username" inputMode="email" value={email}
+            onChange={(e) => { setEmail(e.target.value); setErr(null); }} placeholder="you@company.com" spellCheck={false}
+            aria-invalid={!!err} aria-describedby={err ? 'gate-err' : undefined} autoFocus />
+        </div>
+        {err && <p id="gate-err" role="alert" className="gate-msg gate-err">{err}</p>}
+        <button type="submit" className="btn gate-submit" disabled={busy || !value} aria-busy={busy}>
+          {busy ? 'Sending…' : 'Email me a new code'}
+        </button>
+        <div className="gate-alt">
+          <button type="button" className="gate-link" onClick={onDone}>Back to the code</button>
+        </div>
       </form>
     </>
   );

@@ -113,6 +113,15 @@ export interface Chat {
   resetAvailable?: boolean;
 }
 
+// One person at a client, with their own code.
+export interface ClientPerson {
+  id: number;
+  email: string;
+  code: string;
+  createdAt: string;
+  lastUsedAt: string | null;
+}
+
 export interface ClientLink {
   id: number;
   label: string;
@@ -124,6 +133,7 @@ export interface ClientLink {
   expiresAt: string | null;
   revokedAt: string | null;
   lastUsedAt: string | null;
+  people: ClientPerson[];
 }
 
 export interface TeamMember {

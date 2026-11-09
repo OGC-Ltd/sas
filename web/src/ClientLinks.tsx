@@ -1,11 +1,11 @@
 import { useEffect, useRef, useState } from 'react';
-import { dateLong } from './model';
+import { dateLong, when } from './model';
 import { Icon, Presence } from './ui';
 import { useLive } from './api';
 import { ShareByEmail, accessMessage } from './ShareByEmail';
 import type { FormEvent } from 'react';
 import type { Action, ActionRequest } from './api';
-import type { ClientLink, LinkStatus, PresenceState, Snapshot } from '../../shared/api';
+import type { ClientLink, ClientPerson, LinkStatus, PresenceState, Snapshot } from '../../shared/api';
 
 const DAY = 24 * 60 * 60 * 1000;
 const VALID_FOR = [7, 14, 30, 60, 90];
@@ -62,6 +62,8 @@ export function ClientLinks({ links, mail, act, onClose }: ClientLinksProps) {
   const [editing, setEditing] = useState<number | null>(null);
   const [until, setUntil] = useState('');
   const [confirm, setConfirm] = useState<{ id: number; what: 'code' | 'revoke' } | null>(null);
+  // A person's new code or removal waits for a second click on the same row.
+  const [personAsk, setPersonAsk] = useState<{ id: number; what: 'code' | 'remove' } | null>(null);
   const [fresh, setFresh] = useState<number | null>(null);
   // The page toast sits under the modal's top layer, so the sheet reports in its own footer.
   const [notice, setNotice] = useState<{ tone: 'ok' | 'err'; text: string } | null>(null);
@@ -76,7 +78,9 @@ export function ClientLinks({ links, mail, act, onClose }: ClientLinksProps) {
   const presence = (l: ClientLink) => live.presence.clients[l.id];
   const needle = q.trim().toLowerCase();
   const digits = needle.replace(/\D/g, '');
-  const matches = (l: ClientLink) => !needle || l.label.toLowerCase().includes(needle) || (digits.length >= 3 && l.code.replace(/\D/g, '').includes(digits));
+  const matches = (l: ClientLink) => !needle || l.label.toLowerCase().includes(needle)
+    || l.people.some((p) => p.email.includes(needle) || (digits.length >= 3 && p.code.replace(/\D/g, '').includes(digits)))
+    || (digits.length >= 3 && l.code.replace(/\D/g, '').includes(digits));
   const found = links.filter(matches);
   const counts = Object.fromEntries(VIEWS.map((v) => [v.id, found.filter((l) => v.test(l, presence(l))).length]));
   const active = VIEWS.find((v) => v.id === view)!;
@@ -85,8 +89,8 @@ export function ClientLinks({ links, mail, act, onClose }: ClientLinksProps) {
     .filter((l) => active.test(l, presence(l)))
     .sort((a, b) => Number(b.id === fresh) - Number(a.id === fresh) || ORDER[a.status] - ORDER[b.status] || a.label.localeCompare(b.label));
 
-  // Clients sign in at /client with their code alone; the code says whose link it is.
-  const clientUrl = `${window.location.origin}/client`;
+  // Clients sign in at the main address, on the Client tab, with their own code.
+  const clientUrl = window.location.origin;
   const run = (req: ActionRequest, ok: string | ((snap: Snapshot) => string), after?: (snap: Snapshot) => void) => {
     setNotice(null);
     act.mutate(req, {
@@ -103,6 +107,20 @@ export function ClientLinks({ links, mail, act, onClose }: ClientLinksProps) {
       setNotice({ tone: 'err', text: 'Copy failed. Open the client and select the text by hand.' });
     }
   };
+  const copyPerson = async (p: ClientPerson) => {
+    try {
+      await navigator.clipboard.writeText(p.code);
+      setCopied(`p${p.id}`);
+      setNotice(null);
+    } catch {
+      setNotice({ tone: 'err', text: 'Copy failed. Select the code by hand.' });
+    }
+  };
+  const personAct = (l: ClientLink, p: ClientPerson, what: 'code' | 'remove') => run(
+    { path: `/links/${l.id}/people/${p.id}/${what}` },
+    what === 'code' ? (mail ? `New code emailed to ${p.email}.` : `New code made for ${p.email}. Copy it and send it to them.`) : `${p.email} no longer has access.`,
+    () => setPersonAsk(null)
+  );
   // Share: the whole message (link and code) goes on the clipboard, then the email sheet opens.
   const share = async (l: ClientLink) => {
     let ok = true;
@@ -142,7 +160,7 @@ export function ClientLinks({ links, mail, act, onClose }: ClientLinksProps) {
             <p id="cl-sub" className="sheet-sub">
               {links.length} {links.length === 1 ? 'client' : 'clients'}
               {onlineNow > 0 && <> · <span className="cl-sub-on">{onlineNow} online now</span></>}
-              {' · '}Share copies a client’s link and code and emails them.
+              {' · '}Share emails each person their own code.
             </p>
           </div>
           <button type="button" className="icon-btn" onClick={() => ref.current?.close()} aria-label="Close">{Icon.close(18)}</button>
@@ -238,16 +256,55 @@ export function ClientLinks({ links, mail, act, onClose }: ClientLinksProps) {
                     {isOpen && (
                       <div className="cl-detail" id={`cl-d-${l.id}`}>
                         <p className="cl-detail-meta">{st.meta}{!off && !l.lastUsedAt && ' · Not used yet'}</p>
+                        <div className="cl-people">
+                          <p className="cl-people-head">People · {l.people.length}</p>
+                          {l.people.length === 0 ? (
+                            <p className="cl-people-empty">No one yet. Share by email and each person gets their own code.</p>
+                          ) : (
+                            <ul className="cl-people-list">
+                              {l.people.map((p) => {
+                                const ask = personAsk?.id === p.id ? personAsk.what : null;
+                                return (
+                                  <li key={p.id} className="cl-person">
+                                    <span className="cl-person-who">
+                                      <span className="cl-person-email" title={p.email}>{p.email}</span>
+                                      <span className="cl-person-meta">{p.lastUsedAt ? `Signed in ${when(p.lastUsedAt)}` : 'Not signed in yet'}</span>
+                                    </span>
+                                    {ask ? (
+                                      <span className="cl-person-ask" role="alert">
+                                        <span>{ask === 'remove' ? 'Remove and sign out?' : 'New code and sign out?'}</span>
+                                        <button type="button" className="btn btn-dark" disabled={busy} aria-busy={busy} onClick={() => personAct(l, p, ask)}>
+                                          {ask === 'remove' ? 'Remove' : 'New code'}
+                                        </button>
+                                        <button type="button" className="btn-link" onClick={() => setPersonAsk(null)}>Keep</button>
+                                      </span>
+                                    ) : (
+                                      <span className="cl-person-tools">
+                                        {!off && <span className="cl-code-sm num">{p.code}</span>}
+                                        {!off && (
+                                          <button type="button" className="cl-q" data-state={copied === `p${p.id}` ? 'success' : undefined} onClick={() => copyPerson(p)}
+                                            aria-label={`Copy ${p.email}'s code`} title="Copy code">{copied === `p${p.id}` ? Icon.check(16) : Icon.copy(16)}</button>
+                                        )}
+                                        {!off && <button type="button" className="btn-link" onClick={() => setPersonAsk({ id: p.id, what: 'code' })}>New code</button>}
+                                        <button type="button" className="btn-link cl-revoke" onClick={() => setPersonAsk({ id: p.id, what: 'remove' })}>Remove</button>
+                                      </span>
+                                    )}
+                                  </li>
+                                );
+                              })}
+                            </ul>
+                          )}
+                        </div>
                         {!off && (
                           <div className="cl-creds">
                             <div className="cl-cred cl-cred-link">
-                              <input className="link-url" readOnly aria-label={`${l.label} link`} value={clientUrl} onFocus={(e) => e.target.select()} />
+                              <input className="link-url" readOnly aria-label="Sign-in address" value={clientUrl} onFocus={(e) => e.target.select()} />
                               <button type="button" className="btn btn-s" data-state={done('link') ? 'success' : undefined} onClick={() => copy(l, 'link')}>
                                 {done('link') ? Icon.check(16) : Icon.copy(16)}{done('link') ? 'Copied' : 'Copy link'}
                               </button>
                             </div>
                             <div className="cl-cred">
-                              <span className="cl-code num" aria-label={`Code ${l.code.split('').join(' ')}`}>{l.code}</span>
+                              <span className="cl-code num" title="Shared code: works for anyone at this client" aria-label={`Shared code ${l.code.split('').join(' ')}`}>{l.code}</span>
                               <button type="button" className="btn btn-s" data-state={done('code') ? 'success' : undefined} onClick={() => copy(l, 'code')}>
                                 {done('code') ? Icon.check(16) : Icon.copy(16)}{done('code') ? 'Copied' : 'Copy code'}
                               </button>
@@ -259,7 +316,7 @@ export function ClientLinks({ links, mail, act, onClose }: ClientLinksProps) {
                           <div className="share-confirm" role="alert">
                             <p>{asking === 'revoke'
                               ? `${l.label} is signed out straight away and the link stops working until you reactivate it.`
-                              : `${l.label} is signed out and the current code stops working. Send them the new code.`}</p>
+                              : `Whoever signed in with ${l.label}'s shared code is signed out, and that code stops working. People with their own codes stay signed in.`}</p>
                             <div className="share-confirm-actions">
                               <button type="button" className="btn btn-s" onClick={() => setConfirm(null)} disabled={busy}>Keep it</button>
                               <button type="button" className="btn btn-dark" disabled={busy} aria-busy={busy}
@@ -294,7 +351,7 @@ export function ClientLinks({ links, mail, act, onClose }: ClientLinksProps) {
                                   onClick={() => { setEditing(l.id); setUntil(isoDay(Math.max(Date.now(), Date.parse(l.expiresAt ?? '') || 0) + 30 * DAY)); setConfirm(null); }}>
                                   {l.status === 'expired' ? 'Renew' : 'Extend'}
                                 </button>
-                                <button type="button" className="btn-link" onClick={() => { setConfirm({ id: l.id, what: 'code' }); setEditing(null); }}>New code</button>
+                                <button type="button" className="btn-link" onClick={() => { setConfirm({ id: l.id, what: 'code' }); setEditing(null); }}>New shared code</button>
                                 <button type="button" className="btn-link cl-revoke" onClick={() => { setConfirm({ id: l.id, what: 'revoke' }); setEditing(null); }}>Revoke</button>
                               </>
                             )}

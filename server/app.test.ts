@@ -634,7 +634,7 @@ test('one message to several clients: each gets a private copy, files travel wit
   assert.deepEqual([chat.threadUnread[A.id], chat.threadUnread[B.id]], [undefined, undefined]);
 });
 
-test('the team emails a client their link and code through Mailtrap', async () => {
+test('the team shares access by email: each person gets their own code, can reset it and can be removed', async () => {
   const realFetch = globalThis.fetch;
   const sent: { auth: string; body: Sent }[] = [];
   // Only calls to Mailtrap are faked; the test's own requests to the app pass through.
@@ -662,12 +662,62 @@ test('the team emails a client their link and code through Mailtrap', async () =
     const r = await a(`/p/links/${id}/email`, 'POST', { to: 'Ops@RAI.co.tz, finance@rai.co.tz' });
     assert.equal(r.status, 200, JSON.stringify(r.body));
     assert.deepEqual(r.body.sent, ['ops@rai.co.tz', 'finance@rai.co.tz']);
-    assert.equal(sent.length, 1);
-    const m = sent[0].body;
+    // One email each, each with that person's own code, pointing at the main address.
+    assert.equal(sent.length, 2);
     assert.equal(sent[0].auth, 'Bearer test-token');
-    assert.deepEqual(m.to, [{ email: 'ops@rai.co.tz' }, { email: 'finance@rai.co.tz' }]);
-    assert.ok(m.text.includes('https://sas.example.com/client'));
-    assert.ok(m.text.includes(`Access code: ${link.code}`));
+    assert.deepEqual(sent.map((x) => x.body.to), [[{ email: 'ops@rai.co.tz' }], [{ email: 'finance@rai.co.tz' }]]);
+    const people = (await a('/p')).body.links.find((l) => l.id === id)!.people;
+    assert.deepEqual(people.map((x) => x.email), ['finance@rai.co.tz', 'ops@rai.co.tz']);
+    const ops = people.find((x) => x.email === 'ops@rai.co.tz')!;
+    const fin = people.find((x) => x.email === 'finance@rai.co.tz')!;
+    assert.notEqual(ops.code, fin.code);
+    assert.notEqual(ops.code, link.code);
+    assert.ok(sent[0].body.text.includes('https://sas.example.com\n'));
+    assert.ok(sent[0].body.text.includes(`Your access code: ${ops.code}`));
+    assert.ok(sent[1].body.text.includes(`Your access code: ${fin.code}`));
+    // Sharing again sends the same code; an address on another client is refused.
+    await a(`/p/links/${id}/email`, 'POST', { to: 'ops@rai.co.tz' });
+    assert.ok(sent[2].body.text.includes(`Your access code: ${ops.code}`));
+    const second = (await a('/p/links', 'POST', { label: 'Second client' })).body.links[0];
+    assert.equal((await a(`/p/links/${second.id}/email`, 'POST', { to: 'ops@rai.co.tz' })).body.error, 'exists');
+
+    // Each person signs in with their own code alone; the shared code still works too.
+    const o = await signIn(ops.code);
+    const f = await signIn(fin.code);
+    assert.equal((await o('/p')).body.role, 'client');
+    await signIn(link.code);
+
+    // A team reset emails the new code and signs only that person out.
+    const reset = await a(`/p/links/${id}/people/${ops.id}/code`, 'POST');
+    assert.equal(reset.status, 200, JSON.stringify(reset.body));
+    const ops2 = reset.body.links.find((l) => l.id === id)!.people.find((x) => x.id === ops.id)!;
+    assert.notEqual(ops2.code, ops.code);
+    assert.ok(sent.at(-1)!.body.text.includes(`Your access code: ${ops2.code}`));
+    assert.equal((await o('/p')).status, 401);
+    assert.equal((await f('/p')).status, 200);
+    assert.equal((await browser()('/auth/login', 'POST', { code: ops.code })).body.error, 'wrong_code');
+
+    // Forgot code: a new one goes to that person alone; a stranger gets the same answer and no email.
+    const n = sent.length;
+    const anon = browser();
+    const forgot = await anon('/auth/client/forgot', 'POST', { email: 'Finance@RAI.co.tz' });
+    assert.equal(forgot.status, 200, JSON.stringify(forgot.body));
+    assert.equal(sent.length, n + 1);
+    assert.deepEqual(sent[n].body.to, [{ email: 'finance@rai.co.tz' }]);
+    const fin2 = (await a('/p')).body.links.find((l) => l.id === id)!.people.find((x) => x.id === fin.id)!;
+    assert.notEqual(fin2.code, fin.code);
+    assert.ok(sent[n].body.text.includes(`Your access code: ${fin2.code}`));
+    assert.equal((await anon('/auth/client/forgot', 'POST', { email: 'finance@rai.co.tz' })).body.error, 'too_soon');
+    assert.equal((await anon('/auth/client/forgot', 'POST', { email: 'nobody@rai.co.tz' })).status, 200);
+    assert.equal(sent.length, n + 1);
+    await signIn(fin2.code);
+
+    // Removing a person signs them out and their code stops working.
+    const f2 = await signIn(fin2.code);
+    assert.equal((await a(`/p/links/${id}/people/${fin.id}/remove`, 'POST')).status, 200);
+    assert.equal((await f2('/p')).status, 401);
+    assert.equal((await browser()('/auth/login', 'POST', { code: fin2.code })).body.error, 'wrong_code');
+    const count = sent.length;
 
     // A client cannot send, and a revoked link is not shared.
     const c = await signIn(link.code, link.token);
@@ -675,7 +725,7 @@ test('the team emails a client their link and code through Mailtrap', async () =
     const other = (await a('/p/links', 'POST', { label: 'Old client' })).body.links[0];
     await a(`/p/links/${other.id}/revoke`, 'POST');
     assert.equal((await a(`/p/links/${other.id}/email`, 'POST', { to: 'x@y.com' })).body.error, 'link_ended');
-    assert.equal(sent.length, 1);
+    assert.equal(sent.length, count);
   } finally {
     globalThis.fetch = realFetch;
     if (before.token === undefined) delete process.env.MAIL_TRAP; else process.env.MAIL_TRAP = before.token;

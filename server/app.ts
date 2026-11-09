@@ -5,11 +5,11 @@ import { existsSync, mkdirSync, mkdtempSync, unlinkSync, writeFileSync } from 'n
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createHash, randomBytes, randomInt, timingSafeEqual } from 'node:crypto';
-import { mailReady, sendMail, accessEmail, signInEmail, teamInviteEmail, MailError } from './mail.ts';
+import { mailReady, sendMail, personCodeEmail, signInEmail, teamInviteEmail, MailError } from './mail.ts';
 import { tx, createClientLink, newCode, normaliseCode, linkStatus, adminDigits, DAY, DEFAULT_DAYS, projectLines } from './db.ts';
 import type { LineRow } from './db.ts';
 import type {
-  ActivityRow, EventRow, FeedbackRow, FileRow, ItemRow, LinkRow, MessageFileRow, MessageRow, NotificationRow, ProjectRow, SessionRow
+  ActivityRow, EventRow, FeedbackRow, FileRow, ItemRow, LinkRow, MessageFileRow, MessageRow, NotificationRow, PersonRow, ProjectRow, SessionRow
 } from './rows.ts';
 import type {
   ActivityEntry, Chat, ChatMessage, ClientLink, Feedback, FileInfo, Item, LinkStatus, Notice, NoticeKind, Notices, PresencePayload,
@@ -172,10 +172,12 @@ function itemRow(r: ItemRow) {
 function fileRow(f: FileRow | MessageFileRow): FileInfo {
   return { id: f.id, name: f.name, type: f.type, size: f.size, at: f.created_at, viewable: !!VIEWABLE[f.type] };
 }
-function linkRow(l: LinkRow): ClientLink {
+function linkRow(l: LinkRow, people: PersonRow[]): ClientLink {
   return {
     id: l.id, label: l.label, token: l.token, code: `R-${l.code}`, status: linkStatus(l),
-    createdAt: l.created_at, expiresAt: l.expires_at, revokedAt: l.revoked_at, lastUsedAt: l.last_used_at
+    createdAt: l.created_at, expiresAt: l.expires_at, revokedAt: l.revoked_at, lastUsedAt: l.last_used_at,
+    people: people.filter((p) => p.link_id === l.id)
+      .map((p) => ({ id: p.id, email: p.email, code: `R-${p.code}`, createdAt: p.created_at, lastUsedAt: p.last_used_at }))
   };
 }
 // What one viewer may see of an event. The team sees everything, labelled by thread.
@@ -323,7 +325,9 @@ export function snapshot(db: DatabaseSync, projectId: number, role: Role, linkId
     out.team = all<{ email: string; addedBy: string | null; addedAt: string }>(db,
       'SELECT email, added_by AS addedBy, created_at AS addedAt FROM team_members WHERE project_id = ? ORDER BY email', projectId);
     out.lines = lines.map((l) => ({ id: l.id, name: l.name, count: items.filter((i) => i.site === l.name).length }));
-    out.links = all<LinkRow>(db, "SELECT * FROM links WHERE project_id = ? AND role = 'client' ORDER BY id DESC", projectId).map(linkRow);
+    const people = all<PersonRow>(db, `SELECT p.* FROM client_people p JOIN links l ON l.id = p.link_id
+                                       WHERE l.project_id = ? ORDER BY p.email`, projectId);
+    out.links = all<LinkRow>(db, "SELECT * FROM links WHERE project_id = ? AND role = 'client' ORDER BY id DESC", projectId).map((l) => linkRow(l, people));
     out.deletedItems = all<{ no: number; title: string; site: string; deletedAt: string; undoUntil: string }>(db, `SELECT no, title, site, deleted_at AS deletedAt,
                                    strftime('%Y-%m-%dT%H:%M:%fZ', deleted_at, '+30 seconds') AS undoUntil
                                    FROM items WHERE project_id = ? AND deleted_at IS NOT NULL
@@ -465,9 +469,12 @@ export function createApp(db: DatabaseSync, { webDist, filesDir = mkdtempSync(jo
     `${COOKIE}=${value}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${maxAge}${secureCookies ? '; Secure' : ''}`);
   const endSession = (id: number) => db.prepare("UPDATE sessions SET ended_at = strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id = ? AND ended_at IS NULL").run(id);
   const endLinkSessions = (linkId: number) => db.prepare("UPDATE sessions SET ended_at = strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE link_id = ? AND ended_at IS NULL").run(linkId);
-  const startSession = (res: Response, { role, projectId, linkId = null, email = null }: { role: Role; projectId: number; linkId?: number | null; email?: string | null }) => {
+  const endPersonSessions = (personId: number) => db.prepare("UPDATE sessions SET ended_at = strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE person_id = ? AND ended_at IS NULL").run(personId);
+  const baseUrl = (req: Request) => (process.env.BASE_URL || `${req.protocol}://${req.get('host')}`).replace(/\/$/, '');
+  const startSession = (res: Response, { role, projectId, linkId = null, email = null, personId = null }:
+    { role: Role; projectId: number; linkId?: number | null; email?: string | null; personId?: number | null }) => {
     const token = randomBytes(32).toString('base64url');
-    db.prepare('INSERT INTO sessions (token_hash, role, project_id, link_id, email) VALUES (?, ?, ?, ?, ?)').run(hash(token), role, projectId, linkId, email);
+    db.prepare('INSERT INTO sessions (token_hash, role, project_id, link_id, email, person_id) VALUES (?, ?, ?, ?, ?, ?)').run(hash(token), role, projectId, linkId, email, personId);
     setCookie(res, token, SESSION_MAX_AGE);
   };
   const loadSession = (req: Request) => {
@@ -536,10 +543,13 @@ export function createApp(db: DatabaseSync, { webDist, filesDir = mkdtempSync(jo
         startSession(res, { role: 'admin', projectId: project.id });
         return res.json({ role: 'admin', email: null, link: null });
       }
-      // At /client the code finds its link; at /c/<token> it must match that link.
+      // A code alone finds its person (or a link's shared code); with a full /c/<token>
+      // link it must belong to that link.
+      const person = one<PersonRow>(db, 'SELECT * FROM client_people WHERE code = ?', code);
       const link = token
         ? one<LinkRow>(db, "SELECT * FROM links WHERE token = ? AND role = 'client'", token)
-        : byCode(code);
+        : person ? one<LinkRow>(db, 'SELECT * FROM links WHERE id = ?', person.link_id) : byCode(code);
+      const who = person && link && person.link_id === link.id ? person : null;
       if (!token && !link) {
         limits.fail(ipKey, MAX_IP_FAILS);
         limits.fail(anyKey, MAX_CODE_ONLY_FAILS);
@@ -549,7 +559,7 @@ export function createApp(db: DatabaseSync, { webDist, filesDir = mkdtempSync(jo
         limits.fail(ipKey, MAX_IP_FAILS);
         throw new HttpError(404, 'link_inactive', 'This link isn’t recognised. Ask SAS Logistics for your current link.');
       }
-      if (!same(code, link.code || '')) {
+      if (!who && !same(code, link.code || '')) {
         limits.fail(ipKey, MAX_IP_FAILS);
         limits.fail(linkKey, MAX_LINK_FAILS);
         throw new HttpError(401, 'wrong_code', 'That code doesn’t match this link. Check it and try again.');
@@ -560,8 +570,48 @@ export function createApp(db: DatabaseSync, { webDist, filesDir = mkdtempSync(jo
       limits.clear(linkKey);
       if (old) endSession(old.id);
       db.prepare("UPDATE links SET last_used_at = strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id = ?").run(link.id);
-      startSession(res, { role: 'client', projectId: link.project_id, linkId: link.id });
+      if (who) db.prepare("UPDATE client_people SET last_used_at = strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id = ?").run(who.id);
+      startSession(res, { role: 'client', projectId: link.project_id, linkId: link.id, email: who?.email ?? null, personId: who?.id ?? null });
       res.json({ role: 'client', link: { token: link.token, label: link.label, expiresAt: link.expires_at } });
+    } catch (e) {
+      next(e);
+    }
+  });
+
+  // A client who forgot their code: a person on a client's list gets a new one by email.
+  // The old code stops working; places they are already signed in stay signed in. The
+  // answer is the same for any address, so the client lists cannot be guessed from here.
+  const forgotAt = new Map<string, number>();
+  app.post('/api/auth/client/forgot', async (req, res, next) => {
+    try {
+      if (!mailReady()) throw new HttpError(503, 'mail_off', 'Email is not set up on this server. Ask SAS Logistics for your code.');
+      const email = cleanEmail(req.body?.email);
+      if (!email) throw new HttpError(400, 'invalid', 'Enter your email address.');
+      if (email.length > 254 || !EMAIL_RE.test(email)) throw new HttpError(400, 'invalid', `Check ${email}.`);
+      const sendKey = `send:${req.ip}`;
+      if (limits.lockedUntil(sendKey)) throw new HttpError(429, 'too_many_attempts', 'Too many codes asked for. Try again in 15 minutes.');
+      const last = forgotAt.get(email) ?? 0;
+      if (Date.now() - last < SIGNIN_RESEND_MS) {
+        const secs = Math.ceil((SIGNIN_RESEND_MS - (Date.now() - last)) / 1000);
+        throw new HttpError(429, 'too_soon', `A code was just sent. You can ask for another in ${secs} seconds.`);
+      }
+      limits.fail(sendKey, MAX_IP_SENDS);
+      forgotAt.set(email, Date.now());
+      if (forgotAt.size > 1000) for (const [k, t] of forgotAt) if (Date.now() - t > SIGNIN_RESEND_MS) forgotAt.delete(k);
+      const p = one<PersonRow>(db, 'SELECT * FROM client_people WHERE email = ?', email);
+      const link = p && one<LinkRow>(db, 'SELECT * FROM links WHERE id = ?', p.link_id);
+      if (p && link && linkStatus(link) === 'active') {
+        const code = newCode(db);
+        db.prepare('UPDATE client_people SET code = ? WHERE id = ?').run(code, p.id);
+        db.prepare("INSERT INTO activity (project_id, actor, action, detail) VALUES (?, ?, 'Client asked for a new code', ?)").run(link.project_id, email, link.label);
+        try {
+          await sendMail({ to: [email], ...personCodeEmail({ label: link.label, code: `R-${code}`, expiresAt: link.expires_at ?? '', reason: 'forgot' }, baseUrl(req)), category: 'client-code' });
+        } catch (e) {
+          if (e instanceof MailError) throw new HttpError(502, 'mail_failed', e.message);
+          throw e;
+        }
+      }
+      res.json({ email });
     } catch (e) {
       next(e);
     }
@@ -1400,8 +1450,49 @@ export function createApp(db: DatabaseSync, { webDist, filesDir = mkdtempSync(jo
     log(req, 'Gave client a new code', l.label);
   }));
 
-  // Email a client their link and code (Mailtrap). Outside handle(): no transaction is
-  // held open while the mail service answers, and nothing in the database changes.
+  // One person at a client: a new code (signs them out, and is emailed to them) or removal.
+  const findPerson = (req: Request, l: LinkRow) => {
+    const id = Number(req.params.pid);
+    const p = Number.isInteger(id) ? one<PersonRow>(db, 'SELECT * FROM client_people WHERE id = ? AND link_id = ?', id, l.id) : undefined;
+    if (!p) throw new HttpError(404, 'not_found', 'That person is no longer on this client.');
+    return p;
+  };
+  api.post('/links/:id/people/:pid/remove', only('admin'), handle((req) => {
+    const l = findLink(req);
+    const p = findPerson(req, l);
+    db.prepare('DELETE FROM client_people WHERE id = ?').run(p.id);
+    endPersonSessions(p.id);
+    log(req, 'Removed client access', `${l.label}: ${p.email}`);
+  }));
+  api.post('/links/:id/people/:pid/code', only('admin'), async (req, res, next) => {
+    try {
+      const l = findLink(req);
+      const p = findPerson(req, l);
+      const code = newCode(db);
+      tx(db, () => {
+        db.prepare('UPDATE client_people SET code = ? WHERE id = ?').run(code, p.id);
+        endPersonSessions(p.id);
+        log(req, 'Gave a client a new code', `${l.label}: ${p.email}`);
+      });
+      notify(req.projectId);
+      if (mailReady() && linkStatus(l) === 'active') {
+        try {
+          await sendMail({ to: [p.email], ...personCodeEmail({ label: l.label, code: `R-${code}`, expiresAt: l.expires_at ?? '', reason: 'reset' }, baseUrl(req)), category: 'client-code' });
+        } catch (e) {
+          if (e instanceof MailError) throw new HttpError(502, 'mail_failed', `The new code is made, but the email to ${p.email} failed: ${e.message} Copy the code from the list instead.`);
+          throw e;
+        }
+      }
+      respond(req, res);
+    } catch (e) {
+      next(e);
+    }
+  });
+
+  // Share a client's access by email (Mailtrap): each address joins the client's list
+  // with its own code and gets that code in its own email. Someone already on the list
+  // is sent their current code again. Outside handle(): no transaction is held open
+  // while the mail service answers.
   api.post('/links/:id/email', only('admin'), async (req, res, next) => {
     try {
       const l = findLink(req);
@@ -1413,16 +1504,29 @@ export function createApp(db: DatabaseSync, { webDist, filesDir = mkdtempSync(jo
       if (to.length > 10) throw new HttpError(400, 'invalid', 'Send to 10 addresses or fewer at a time.');
       const bad = to.filter((e) => e.length > 254 || !EMAIL_RE.test(e));
       if (bad.length) throw new HttpError(400, 'invalid', `Check ${bad.join(', ')}.`);
-      const base = (process.env.BASE_URL || `${req.protocol}://${req.get('host')}`).replace(/\/$/, '');
-      const msg = accessEmail({ label: l.label, code: `R-${l.code}`, expiresAt: l.expires_at ?? '' }, `${base}/client`);
+      const elsewhere = all<{ email: string; label: string }>(db, `SELECT p.email, l.label FROM client_people p JOIN links l ON l.id = p.link_id
+        WHERE p.link_id <> ? AND p.email IN (${to.map(() => '?').join(',')})`, l.id, ...to);
+      if (elsewhere.length) throw new HttpError(409, 'exists', elsewhere.map((e) => `${e.email} is already on ${e.label}.`).join(' '));
+      const sent: string[] = [];
       try {
-        await sendMail({ to, ...msg });
+        for (const email of to) {
+          let p = one<PersonRow>(db, 'SELECT * FROM client_people WHERE email = ?', email);
+          if (!p) {
+            db.prepare('INSERT INTO client_people (link_id, email, code) VALUES (?, ?, ?)').run(l.id, email, newCode(db));
+            p = one<PersonRow>(db, 'SELECT * FROM client_people WHERE email = ?', email)!;
+          }
+          await sendMail({ to: [email], ...personCodeEmail({ label: l.label, code: `R-${p.code}`, expiresAt: l.expires_at ?? '', reason: 'shared' }, baseUrl(req)) });
+          sent.push(email);
+        }
       } catch (e) {
-        if (e instanceof MailError) throw new HttpError(502, 'mail_failed', e.message);
+        if (sent.length) log(req, 'Emailed client access', `${l.label} to ${sent.join(', ')}`);
+        notify(req.projectId);
+        if (e instanceof MailError) throw new HttpError(502, 'mail_failed', `${sent.length ? `Sent to ${sent.join(', ')}. ` : ''}${e.message}`);
         throw e;
       }
-      log(req, 'Emailed client access', `${l.label} to ${to.join(', ')}`);
-      res.json({ sent: to });
+      log(req, 'Emailed client access', `${l.label} to ${sent.join(', ')}`);
+      notify(req.projectId);
+      res.json({ sent });
     } catch (e) {
       next(e);
     }

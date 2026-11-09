@@ -78,6 +78,23 @@
 /* Details of the open client */
 .cl-detail { padding: 0 0 16px; }
 .cl-detail-meta { font-size: 12px; color: var(--muted); }
+// The people at a client, each with their own code.
+.cl-people { margin-top: 12px; padding-top: 10px; border-top: 1px solid var(--rule-soft); }
+.cl-people-head { font-size: 12px; font-weight: 600; color: var(--ink-2); }
+.cl-people-empty { margin-top: 4px; font-size: 12px; color: var(--muted); }
+.cl-people-list { margin: 6px 0 0; padding: 0; list-style: none; }
+.cl-person { display: flex; align-items: center; gap: 8px; min-height: 40px; padding: 4px 0; border-bottom: 1px solid var(--rule-soft); }
+.cl-person:last-child { border-bottom: 0; }
+.cl-person-who { display: flex; flex-direction: column; flex: 1 1 auto; min-width: 0; }
+.cl-person-email { font-size: 13px; color: var(--ink); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cl-person-meta { font-size: 11px; color: var(--muted); }
+.cl-person-tools, .cl-person-ask { display: inline-flex; align-items: center; gap: 6px; flex: 0 0 auto; font-size: 12px; }
+.cl-person-tools .btn-link, .cl-person-ask .btn-link { font-size: 12px; }
+.cl-person-ask .btn { height: 30px; padding: 0 10px; font-size: 12px; }
+@include below($sheet) {
+  .cl-person { flex-wrap: wrap; }
+  .cl-person-tools, .cl-person-ask { width: 100%; justify-content: flex-end; }
+}
 .cl-creds { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 8px; margin-top: 10px; }
 .cl-cred { display: flex; align-items: center; gap: 8px; min-width: 0; }
 .cl-cred .link-url { flex: 1 1 auto; min-width: 0; height: 36px; text-overflow: ellipsis; color: var(--ink); }

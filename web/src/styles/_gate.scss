@@ -13,6 +13,11 @@
 .gate-brand img { width: 22px; height: 22px; object-fit: contain; }
 .gate-brand-name { font-size: 13px; font-weight: 600; }
 .gate-brand-ctx { margin-left: auto; font-size: 12px; color: var(--muted); white-space: nowrap; }
+.gate-tabs { display: flex; gap: 4px; margin: 16px 24px 0; padding: 3px; background: var(--sunk); border-radius: var(--radius); }
+.gate-tab { flex: 1; height: 36px; border: 0; border-radius: calc(var(--radius) - 2px); background: none; font-size: 13px; font-weight: 600; color: var(--muted); }
+.gate-tab:hover { color: var(--ink); }
+.gate-tab[aria-selected="true"] { background: var(--surface); color: var(--ink); box-shadow: 0 1px 2px var(--shadow-soft); }
+.gate-tab:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 .gate-body { padding: 28px 24px 24px; }
 .gate-body h1 { font-size: 22px; line-height: 1.25; font-weight: 600; letter-spacing: -0.015em; overflow-wrap: anywhere; }
 .gate-lede { margin-top: 6px; font-size: 14px; font-style: italic; color: var(--ink-2); }

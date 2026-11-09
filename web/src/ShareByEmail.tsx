@@ -10,7 +10,7 @@ import type { ClientLink } from '../../shared/api';
 // email on the server, it opens a ready-to-send draft in a mail app, Gmail or Outlook.
 const EMAIL = /^[^\s@,;]+@[^\s@,;]+\.[^\s@,;]+$/;
 
-export function accessMessage(link: Pick<ClientLink, 'label' | 'code' | 'expiresAt'>, url: string) {
+export function accessMessage(link: Pick<ClientLink, 'label' | 'code' | 'expiresAt'>, url: string, code = link.code) {
   const subject = 'Your SAS Logistics shipment tracker access';
   const body = [
     `Hello ${link.label},`,
@@ -18,10 +18,10 @@ export function accessMessage(link: Pick<ClientLink, 'label' | 'code' | 'expires
     'You can follow your shipments with SAS Logistics here:',
     url,
     '',
-    `Access code: ${link.code}`,
+    `Access code: ${code}`,
     `Valid until ${dateLong(link.expiresAt)}.`,
     '',
-    'Open the link, then enter the code when asked.',
+    'Open the link, choose Client, then enter the code.',
     '',
     'SAS Logistics'
   ].join('\n');
@@ -48,7 +48,8 @@ export function ShareByEmail({ link, url, copied, canSend, onClose }: ShareByEma
   // showModal moves focus to the first button; put it in the address field instead.
   useEffect(() => { ref.current?.showModal(); ref.current?.querySelector('input')?.focus(); }, []);
 
-  const { subject, body } = accessMessage(link, url);
+  // Sent from the server, each address gets its own email with its own code.
+  const { subject, body } = accessMessage(link, url, canSend ? 'their own code, in their own email' : link.code);
   const list = to.split(/[,;\s]+/).filter(Boolean);
   const bad = list.filter((e) => !EMAIL.test(e));
   const error = !list.length ? 'Enter the email address to send it to.' : bad.length ? `Check ${bad.join(', ')}.` : null;
@@ -91,7 +92,8 @@ export function ShareByEmail({ link, url, copied, canSend, onClose }: ShareByEma
           <div style={{ minWidth: 0 }}>
             <h2 id="mail-title" className="sheet-title">Share {link.label}’s access</h2>
             <p className={`sheet-sub${copied ? ' mail-copied' : ''}`}>
-              {copied ? <>{Icon.check(14)} Link and code copied. Paste them anywhere, or email them below.</> : 'Email the link and code below.'}
+              {canSend ? 'Each address gets its own email with its own code, and joins this client’s people.'
+                : copied ? <>{Icon.check(14)} Address and shared code copied. Paste them anywhere, or email them below.</> : 'Email the address and shared code below.'}
             </p>
           </div>
           <button type="button" className="icon-btn" onClick={() => ref.current?.close()} aria-label="Close">{Icon.close(18)}</button>

@@ -235,6 +235,19 @@ function migrate(db: DatabaseSync) {
     UNIQUE (project_id, email)
   )`);
   if (!columns(db, 'sessions').has('email')) db.exec('ALTER TABLE sessions ADD COLUMN email TEXT');
+  // The people at a client: each has their own code, so one can be reset or removed
+  // without touching the others. An address belongs to one client.
+  db.exec(`CREATE TABLE IF NOT EXISTS client_people (
+    id INTEGER PRIMARY KEY,
+    link_id INTEGER NOT NULL REFERENCES links(id) ON DELETE CASCADE,
+    email TEXT NOT NULL UNIQUE,
+    code TEXT NOT NULL,
+    created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
+    last_used_at TEXT
+  )`);
+  db.exec('CREATE INDEX IF NOT EXISTS client_people_link ON client_people(link_id)');
+  // sessions.person_id: which person at a client signed in (NULL = the link's shared code).
+  if (!columns(db, 'sessions').has('person_id')) db.exec('ALTER TABLE sessions ADD COLUMN person_id INTEGER');
   // Who did what on the team side: one row per change, with the member's email (or
   // "backup code"). detail is plain text, one line per changed field. Never edited or deleted.
   db.exec(`CREATE TABLE IF NOT EXISTS activity (
@@ -470,11 +483,12 @@ export function newToken(): string {
 }
 
 // A client signs in at /client with their code alone, so the code is what finds their
-// link: a new one is never the backup code's digits nor another link's current code.
+// link: a new one is never the backup code's digits, another link's code or a person's code.
 export function newCode(db?: DatabaseSync): string {
   const taken = new Set([adminDigits()]);
   if (db) {
-    for (const r of db.prepare("SELECT code FROM links WHERE code IS NOT NULL UNION SELECT admin_code FROM projects WHERE admin_code IS NOT NULL").all() as { code: string }[]) taken.add(r.code);
+    const people = db.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'client_people'").get() ? ' UNION SELECT code FROM client_people' : '';
+    for (const r of db.prepare(`SELECT code FROM links WHERE code IS NOT NULL UNION SELECT admin_code FROM projects WHERE admin_code IS NOT NULL${people}`).all() as { code: string }[]) taken.add(r.code);
   }
   let c: string;
   do c = String(randomInt(0, 1000000)).padStart(6, '0'); while (taken.has(c));
