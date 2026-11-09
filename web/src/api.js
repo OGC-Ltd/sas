@@ -41,8 +41,9 @@ export function useSession() {
 
 // Emails a client their link and code (the server sends it through Mailtrap).
 export const emailLink = (id, to) => call(`/p/links/${id}/email`, { method: 'POST', body: { to } });
-// Resets the team's sign-in code; the server emails the new one before switching.
-export const resetTeamCode = (email) => call('/p/admin/code', { method: 'POST', body: { email } });
+// Team sign-in: the server emails a code to an address on the team list, then the code opens it.
+export const emailSignInStart = (email) => call('/auth/email/start', { method: 'POST', body: { email } });
+export const emailSignInVerify = (email, code) => call('/auth/email/verify', { method: 'POST', body: { email, code } });
 export const login = (code, token) => call('/auth/login', { method: 'POST', body: { code, token } });
 
 export function useLogout() {

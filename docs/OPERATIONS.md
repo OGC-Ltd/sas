@@ -144,7 +144,7 @@ Use the same pattern for any future firewall change.
 | `DOMAIN` | `13.246.242.87`, the site Caddy serves |
 | `ACME_PROFILE` | `shortlived`, needed for an IP certificate. Use `classic` once there is a domain |
 | `BASE_URL` | `https://13.246.242.87`, used in printed links |
-| `ADMIN_CODE` | admin sign-in code ([§7](#7-keys-and-secrets-inventory)) |
+| `ADMIN_CODE` | backup sign-in code for the team view; the team signs in by email ([§7](#7-keys-and-secrets-inventory)) |
 | `COOKIE_SECURE` | `1`, so the session cookie is sent over HTTPS only |
 | `TRUST_PROXY` | `1`, trust Caddy's `X-Forwarded-For` (needed for per-IP sign-in limits) |
 | `IMAGE` | `ghcr.io/ogc-ltd/project-manager:latest`, used for manual restarts. Deploys override it with the exact commit tag |

@@ -217,6 +217,18 @@ function migrate(db) {
   // The team's own code once they reset it (digits; NULL = ADMIN_CODE), and where it was emailed.
   if (!projectCols.has('admin_code')) db.exec('ALTER TABLE projects ADD COLUMN admin_code TEXT');
   if (!projectCols.has('admin_email')) db.exec('ALTER TABLE projects ADD COLUMN admin_email TEXT');
+  // The SAS team: each person signs in with their own email and an emailed code.
+  // sessions.email is who a team session belongs to (NULL = signed in with the backup code).
+  db.exec(`CREATE TABLE IF NOT EXISTS team_members (
+    id INTEGER PRIMARY KEY,
+    project_id INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    email TEXT NOT NULL,
+    added_by TEXT,
+    created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
+    UNIQUE (project_id, email)
+  )`);
+  const sessionCols = new Set(db.prepare('PRAGMA table_info(sessions)').all().map((c) => c.name));
+  if (!sessionCols.has('email')) db.exec('ALTER TABLE sessions ADD COLUMN email TEXT');
   const itemCols = new Set(db.prepare('PRAGMA table_info(items)').all().map((c) => c.name));
   if (!itemCols.has('created_at')) {
     db.exec('ALTER TABLE items ADD COLUMN created_at TEXT');

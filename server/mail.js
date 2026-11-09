@@ -34,20 +34,35 @@ export async function sendMail({ to, subject, text, html, category }) {
 const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const day = (iso) => new Date(iso).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'Africa/Dar_es_Salaam' });
 
-// The team's new admin code.
-export function adminCodeEmail(code, url) {
-  const subject = 'Your new SAS Logistics team code';
+// A team member's one-time sign-in code.
+export function signInEmail(code, url) {
+  const subject = `${code} is your SAS Logistics sign-in code`;
   const text = [
-    'Your SAS Logistics team code was reset.', '',
-    `New code: ${code}`, '',
-    `Sign in at ${url}`, 'The old code no longer works, and other team sessions were signed out.', '',
-    'If you did not ask for this, sign in with the code above and reset it again.'
+    `Your sign-in code: ${code}`, '',
+    'Enter it on the sign-in page within 10 minutes.', url, '',
+    'If you did not try to sign in, ignore this email.'
   ].join('\n');
   const html = `<div style="font-family:Arial,Helvetica,sans-serif;font-size:15px;line-height:1.5;color:#1a1a1a;max-width:520px">
-<p>Your SAS Logistics team code was reset.</p>
-<p>New code: <strong style="font-family:Consolas,monospace;font-size:17px;letter-spacing:1px">${esc(code)}</strong></p>
+<p>Your SAS Logistics sign-in code:</p>
+<p><strong style="font-family:Consolas,monospace;font-size:24px;letter-spacing:4px">${esc(code)}</strong></p>
+<p>Enter it on the sign-in page within 10 minutes.</p>
+<p style="font-size:13px;color:#555">If you did not try to sign in, ignore this email.</p>
+</div>`;
+  return { subject, text, html };
+}
+
+// Sent when someone is added to the team list.
+export function teamInviteEmail(by, url) {
+  const subject = 'You have been added to the SAS Logistics shipment tracker';
+  const who = by ? `${by} added you` : 'You were added';
+  const text = [
+    `${who} to the SAS Logistics team on the shipment tracker.`, '',
+    `Sign in at ${url} with this email address. We email you a code each time; there is no password.`
+  ].join('\n');
+  const html = `<div style="font-family:Arial,Helvetica,sans-serif;font-size:15px;line-height:1.5;color:#1a1a1a;max-width:520px">
+<p>${esc(who)} to the SAS Logistics team on the shipment tracker.</p>
 <p><a href="${esc(url)}" style="display:inline-block;padding:10px 18px;background:#c8102e;color:#fff;text-decoration:none;border-radius:4px;font-weight:600">Sign in</a></p>
-<p style="font-size:13px;color:#555">The old code no longer works, and other team sessions were signed out. If you did not ask for this, sign in with the code above and reset it again.</p>
+<p style="font-size:13px;color:#555">Sign in with this email address. We email you a code each time; there is no password.</p>
 </div>`;
   return { subject, text, html };
 }

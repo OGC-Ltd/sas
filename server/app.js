@@ -2,8 +2,8 @@ import express from 'express';
 import { existsSync, mkdirSync, mkdtempSync, unlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
-import { mailReady, sendMail, accessEmail, adminCodeEmail, MailError } from './mail.js';
+import { createHash, randomBytes, randomInt, timingSafeEqual } from 'node:crypto';
+import { mailReady, sendMail, accessEmail, signInEmail, teamInviteEmail, MailError } from './mail.js';
 import { tx, createClientLink, newCode, normaliseCode, linkStatus, adminDigits, DAY, DEFAULT_DAYS, projectLines } from './db.js';
 
 // The shipment stages SAS Logistics reports on, in order. Fixed: SAS picks one per
@@ -36,6 +36,14 @@ const SESSION_MAX_AGE = 400 * 24 * 60 * 60;
 const LOCK_MS = 15 * 60 * 1000;
 const MAX_LINK_FAILS = 5;
 const MAX_IP_FAILS = 10;
+// Team sign-in by email: a code lasts 10 minutes and survives 5 wrong tries; one
+// address gets a new code at most every 30 seconds, one network at most 10 per 15 minutes.
+const SIGNIN_CODE_MS = 10 * 60 * 1000;
+const SIGNIN_TRIES = 5;
+const SIGNIN_RESEND_MS = 30 * 1000;
+const MAX_IP_SENDS = 10;
+const EMAIL_RE = /^[^\s@,;<>]+@[^\s@,;<>]+\.[^\s@,;<>]+$/;
+const cleanEmail = (v) => String(v ?? '').trim().toLowerCase();
 // Attachments: up to 25 MB each and 30 per item.
 const MAX_FILE = 25 * 1024 * 1024;
 const MAX_FILES = 30;
@@ -267,7 +275,7 @@ export function snapshot(db, projectId, role, linkId = null) {
   };
   if (role === 'admin') {
     out.mail = mailReady();
-    out.adminEmail = db.prepare('SELECT admin_email FROM projects WHERE id = ?').get(projectId)?.admin_email || '';
+    out.team = db.prepare('SELECT email, added_by AS addedBy, created_at AS addedAt FROM team_members WHERE project_id = ? ORDER BY email').all(projectId);
     out.lines = lines.map((l) => ({ id: l.id, name: l.name, count: items.filter((i) => i.site === l.name).length }));
     out.links = db.prepare("SELECT * FROM links WHERE project_id = ? AND role = 'client' ORDER BY id DESC")
       .all(projectId).map(linkRow);
@@ -331,9 +339,20 @@ export function createApp(db, { webDist, filesDir = mkdtempSync(join(tmpdir(), '
   };
   const itemCleanup = setInterval(cleanupExpiredItems, 1000);
   itemCleanup.unref();
-  // The team code: the one they set in the app, else ADMIN_CODE from the environment.
+  // The backup code: one the team reset to earlier (before email sign-in), else ADMIN_CODE.
+  // The team signs in with email; this is for whoever runs the server, when email is down.
   const envAdmin = adminDigits();
   const adminCode = () => db.prepare('SELECT admin_code FROM projects ORDER BY id LIMIT 1').get()?.admin_code || envAdmin;
+  // An empty team list starts from TEAM_EMAILS plus whoever last reset the old team code.
+  // Only when empty, so someone removed in the app never comes back on a restart.
+  for (const p of db.prepare('SELECT id, admin_email FROM projects').all()) {
+    if (db.prepare('SELECT 1 FROM team_members WHERE project_id = ?').get(p.id)) continue;
+    const seed = [...(process.env.TEAM_EMAILS || '').split(/[,;\s]+/), p.admin_email].map(cleanEmail).filter((e) => EMAIL_RE.test(e));
+    for (const e of new Set(seed)) db.prepare("INSERT OR IGNORE INTO team_members (project_id, email, added_by) VALUES (?, ?, 'setup')").run(p.id, e);
+  }
+  const onTeam = (email) => db.prepare('SELECT project_id FROM team_members WHERE email = ? ORDER BY project_id LIMIT 1').get(email);
+  // Sign-in codes waiting to be entered, kept in memory: a restart just means asking again.
+  const signInCodes = new Map();
   const limits = limiter();
   const app = express();
   app.disable('x-powered-by');
@@ -367,9 +386,9 @@ export function createApp(db, { webDist, filesDir = mkdtempSync(join(tmpdir(), '
     `${COOKIE}=${value}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${maxAge}${secureCookies ? '; Secure' : ''}`);
   const endSession = (id) => db.prepare("UPDATE sessions SET ended_at = strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id = ? AND ended_at IS NULL").run(id);
   const endLinkSessions = (linkId) => db.prepare("UPDATE sessions SET ended_at = strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE link_id = ? AND ended_at IS NULL").run(linkId);
-  const startSession = (res, { role, projectId, linkId = null }) => {
+  const startSession = (res, { role, projectId, linkId = null, email = null }) => {
     const token = randomBytes(32).toString('base64url');
-    db.prepare('INSERT INTO sessions (token_hash, role, project_id, link_id) VALUES (?, ?, ?, ?)').run(hash(token), role, projectId, linkId);
+    db.prepare('INSERT INTO sessions (token_hash, role, project_id, link_id, email) VALUES (?, ?, ?, ?, ?)').run(hash(token), role, projectId, linkId, email);
     setCookie(res, token, SESSION_MAX_AGE);
   };
   const loadSession = (req) => {
@@ -403,6 +422,7 @@ export function createApp(db, { webDist, filesDir = mkdtempSync(join(tmpdir(), '
   };
   const sessionBody = (s) => ({
     role: s.role,
+    email: s.role === 'admin' ? s.email || null : null,
     link: s.role === 'client' ? { token: s.link_token, label: s.link_label, expiresAt: s.expires_at } : null
   });
 
@@ -434,7 +454,7 @@ export function createApp(db, { webDist, filesDir = mkdtempSync(join(tmpdir(), '
         limits.clear(ipKey);
         if (old) endSession(old.id);
         startSession(res, { role: 'admin', projectId: project.id });
-        return res.json({ role: 'admin', link: null });
+        return res.json({ role: 'admin', email: null, link: null });
       }
       if (!token) {
         limits.fail(ipKey, MAX_IP_FAILS);
@@ -458,6 +478,81 @@ export function createApp(db, { webDist, filesDir = mkdtempSync(join(tmpdir(), '
       db.prepare("UPDATE links SET last_used_at = strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id = ?").run(link.id);
       startSession(res, { role: 'client', projectId: link.project_id, linkId: link.id });
       res.json({ role: 'client', link: { token: link.token, label: link.label, expiresAt: link.expires_at } });
+    } catch (e) {
+      next(e);
+    }
+  });
+
+  // Team sign-in, step 1: email a code to an address on the team list. The answer is the
+  // same whether or not the address is on the list, so the list cannot be guessed from here.
+  app.post('/api/auth/email/start', async (req, res, next) => {
+    try {
+      if (!mailReady()) throw new HttpError(503, 'mail_off', 'Email sign-in is not set up on this server. Use the backup code.');
+      const email = cleanEmail(req.body?.email);
+      if (!email) throw new HttpError(400, 'invalid', 'Enter your work email.');
+      if (email.length > 254 || !EMAIL_RE.test(email)) throw new HttpError(400, 'invalid', `Check ${email}.`);
+      const sendKey = `send:${req.ip}`;
+      if (limits.lockedUntil(sendKey)) throw new HttpError(429, 'too_many_attempts', 'Too many codes asked for. Try again in 15 minutes.');
+      const prev = signInCodes.get(email);
+      if (prev && Date.now() - prev.sentAt < SIGNIN_RESEND_MS) {
+        const secs = Math.ceil((SIGNIN_RESEND_MS - (Date.now() - prev.sentAt)) / 1000);
+        throw new HttpError(429, 'too_soon', `A code was just sent. You can ask for another in ${secs} seconds.`);
+      }
+      limits.fail(sendKey, MAX_IP_SENDS);
+      // A stranger's address gets an entry too, so the resend wait gives nothing away.
+      if (!onTeam(email)) signInCodes.set(email, { hash: hash(randomBytes(16).toString('hex')), until: Date.now() + SIGNIN_CODE_MS, tries: 0, sentAt: Date.now() });
+      else {
+        const code = String(randomInt(0, 1000000)).padStart(6, '0');
+        const base = (process.env.BASE_URL || `${req.protocol}://${req.get('host')}`).replace(/\/$/, '');
+        try {
+          await sendMail({ to: [email], ...signInEmail(code, `${base}/signin`), category: 'sign-in' });
+        } catch (e) {
+          if (e instanceof MailError) throw new HttpError(502, 'mail_failed', e.message);
+          throw e;
+        }
+        signInCodes.set(email, { hash: hash(code), until: Date.now() + SIGNIN_CODE_MS, tries: 0, sentAt: Date.now() });
+        if (signInCodes.size > 1000) for (const [k, v] of signInCodes) if (v.until < Date.now()) signInCodes.delete(k);
+      }
+      res.json({ email });
+    } catch (e) {
+      next(e);
+    }
+  });
+
+  // Step 2: the code from the email opens the team view as that person.
+  app.post('/api/auth/email/verify', (req, res, next) => {
+    try {
+      const ipKey = `ip:${req.ip}`;
+      const until = limits.lockedUntil(ipKey);
+      if (until) {
+        const mins = Math.max(1, Math.ceil((until - Date.now()) / 60000));
+        throw new HttpError(429, 'too_many_attempts', `Too many wrong codes. Try again in ${mins} minute${mins === 1 ? '' : 's'}.`);
+      }
+      const email = cleanEmail(req.body?.email);
+      const code = String(req.body?.code ?? '').replace(/\D/g, '');
+      if (code.length !== 6) throw new HttpError(400, 'invalid', 'Enter the 6 digits from the email.');
+      const pending = signInCodes.get(email);
+      if (!pending || pending.until < Date.now()) {
+        signInCodes.delete(email);
+        throw new HttpError(401, 'code_expired', 'That code has expired. Ask for a new one.');
+      }
+      if (!same(hash(code), pending.hash)) {
+        limits.fail(ipKey, MAX_IP_FAILS);
+        pending.tries += 1;
+        if (pending.tries >= SIGNIN_TRIES) {
+          signInCodes.delete(email);
+          throw new HttpError(401, 'code_expired', 'Too many wrong tries. Ask for a new code.');
+        }
+        throw new HttpError(401, 'wrong_code', 'That code doesn’t match. Check the email and try again.');
+      }
+      signInCodes.delete(email);
+      const member = onTeam(email);
+      if (!member) throw new HttpError(403, 'not_on_team', 'This email is no longer on the team list.');
+      limits.clear(ipKey);
+      const old = loadSession(req);
+      if (old) endSession(old.id);
+      startSession(res, { role: 'admin', projectId: member.project_id, email });
+      res.json({ role: 'admin', email, link: null });
     } catch (e) {
       next(e);
     }
@@ -1080,35 +1175,45 @@ export function createApp(db, { webDist, filesDir = mkdtempSync(join(tmpdir(), '
     }
   });
 
-  // Reset the team code: a new one is emailed first and saved only once the email is
-  // accepted, so a failed send never leaves the team without a code it knows. Other team
-  // sessions end; this one stays signed in.
-  api.post('/admin/code', only('admin'), async (req, res, next) => {
+  // ---- the team list (admin) ----
+  // Anyone on the team can add a colleague by email; they get a short note saying so.
+  // Adding never fails because of email: the person can sign in either way.
+  api.post('/team', only('admin'), async (req, res, next) => {
     try {
-      if (!mailReady()) throw new HttpError(503, 'mail_off', 'Email is not set up on this server.');
-      const email = String(req.body.email || '').trim().toLowerCase();
-      if (!email) throw new HttpError(400, 'invalid', 'Enter the email address to send the new code to.');
-      if (email.length > 254 || !EMAIL.test(email)) throw new HttpError(400, 'invalid', `Check ${email}.`);
-      const old = adminCode();
-      let code;
-      do code = newCode(); while (code === old || db.prepare("SELECT 1 FROM links WHERE code = ? AND role = 'client'").get(code));
-      const base = (process.env.BASE_URL || `${req.protocol}://${req.get('host')}`).replace(/\/$/, '');
-      try {
-        await sendMail({ to: [email], ...adminCodeEmail(`R-${code}`, `${base}/signin`), category: 'team-code' });
-      } catch (e) {
-        if (e instanceof MailError) throw new HttpError(502, 'mail_failed', `${e.message} Your code has not changed.`);
-        throw e;
+      const email = cleanEmail(req.body.email);
+      if (!email) throw new HttpError(400, 'invalid', 'Enter the email address to add.');
+      if (email.length > 254 || !EMAIL_RE.test(email)) throw new HttpError(400, 'invalid', `Check ${email}.`);
+      if (db.prepare('SELECT 1 FROM team_members WHERE project_id = ? AND email = ?').get(req.projectId, email)) {
+        throw new HttpError(409, 'exists', `${email} is already on the team.`);
       }
-      const me = loadSession(req);
-      tx(db, () => {
-        db.prepare('UPDATE projects SET admin_code = ?, admin_email = ? WHERE id = ?').run(code, email, req.projectId);
-        db.prepare("UPDATE sessions SET ended_at = strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE role = 'admin' AND ended_at IS NULL AND id != ?").run(me?.id ?? 0);
-      });
-      res.json({ code: `R-${code}`, sent: email });
+      const by = loadSession(req)?.email || null;
+      db.prepare('INSERT INTO team_members (project_id, email, added_by) VALUES (?, ?, ?)').run(req.projectId, email, by);
+      let invited = false;
+      if (mailReady()) {
+        const base = (process.env.BASE_URL || `${req.protocol}://${req.get('host')}`).replace(/\/$/, '');
+        try {
+          await sendMail({ to: [email], ...teamInviteEmail(by, `${base}/signin`), category: 'team-invite' });
+          invited = true;
+        } catch (e) {
+          if (!(e instanceof MailError)) throw e;
+        }
+      }
+      res.json({ ...snapshot(db, req.projectId, req.role, req.linkId), added: { email, invited } });
     } catch (e) {
       next(e);
     }
   });
+
+  // Removing someone signs them out everywhere at once. Nobody removes themselves, so
+  // the list cannot be emptied from inside (the backup code still works if it were).
+  api.post('/team/remove', only('admin'), handle((req) => {
+    const email = cleanEmail(req.body.email);
+    if (email && email === loadSession(req)?.email) throw new HttpError(400, 'self', 'You can’t remove yourself. Ask a colleague to do it.');
+    const gone = db.prepare('DELETE FROM team_members WHERE project_id = ? AND email = ?').run(req.projectId, email);
+    if (!gone.changes) throw new HttpError(404, 'not_found', `${email || 'That email'} is not on the team.`);
+    db.prepare("UPDATE sessions SET ended_at = strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE role = 'admin' AND email = ? AND ended_at IS NULL").run(email);
+    signInCodes.delete(email);
+  }));
 
   app.use('/api/p', api);
 

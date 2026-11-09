@@ -651,53 +651,106 @@ test('the team emails a client their link and code through Mailtrap', async () =
   }
 });
 
-test('the team resets its own code; the new one is emailed first, then replaces the old', async () => {
+// Fakes Mailtrap for one test; everything else reaches the app.
+function fakeMail() {
   const realFetch = globalThis.fetch;
   const sent = [];
-  let refuse = false;
+  const before = { token: process.env.MAIL_TRAP, base: process.env.BASE_URL };
+  process.env.MAIL_TRAP = 'test-token';
+  process.env.BASE_URL = 'https://sas.example.com';
   globalThis.fetch = async (u, init) => {
     if (String(u).startsWith('https://send.api.mailtrap.io/')) {
       sent.push(JSON.parse(init.body));
-      return refuse ? new Response('{"errors":["quota"]}', { status: 429 }) : new Response('{"success":true}', { status: 200 });
+      return new Response('{"success":true}', { status: 200 });
     }
     return realFetch(u, init);
   };
-  const before = process.env.MAIL_TRAP;
-  process.env.MAIL_TRAP = 'test-token';
+  return {
+    sent,
+    restore() {
+      globalThis.fetch = realFetch;
+      if (before.token === undefined) delete process.env.MAIL_TRAP; else process.env.MAIL_TRAP = before.token;
+      if (before.base === undefined) delete process.env.BASE_URL; else process.env.BASE_URL = before.base;
+    }
+  };
+}
+const codeIn = (mail) => mail.text.match(/code: (\d{6})/)[1];
+
+test('each team member signs in with their own email; removing one leaves the rest signed in', async () => {
+  const mail = fakeMail();
   try {
-    const me = await signIn(ADMIN);
-    const other = await signIn(ADMIN);
-    assert.equal((await me('/p/admin/code', 'POST', { email: 'not-an-email' })).status, 400);
+    // The backup code adds the first person; they get a note saying so.
+    const backup = await signIn(ADMIN);
+    assert.deepEqual((await backup('/auth/session')).body.email, null);
+    assert.equal((await backup('/p/team', 'POST', { email: 'nope' })).status, 400);
+    const added = await backup('/p/team', 'POST', { email: 'Amina@SAS.co.tz' });
+    assert.equal(added.status, 200, JSON.stringify(added.body));
+    assert.deepEqual(added.body.added, { email: 'amina@sas.co.tz', invited: true });
+    assert.deepEqual(added.body.team.map((m) => m.email), ['amina@sas.co.tz']);
+    assert.ok(mail.sent.at(-1).text.includes('https://sas.example.com/signin'));
+    assert.equal((await backup('/p/team', 'POST', { email: 'amina@sas.co.tz' })).status, 409);
 
-    // A refused email changes nothing: the old code still works.
-    refuse = true;
-    const failed = await me('/p/admin/code', 'POST', { email: 'ops@sas.co.tz' });
-    assert.equal(failed.body.error, 'mail_failed');
-    assert.match(failed.body.message, /has not changed/);
-    assert.equal((await other('/p')).status, 200);
-    await signIn(ADMIN);
+    // Amina asks for a code and signs in with it, as herself.
+    const amina = browser();
+    assert.equal((await amina('/auth/email/start', 'POST', { email: 'amina@sas.co.tz' })).status, 200);
+    const code = codeIn(mail.sent.at(-1));
+    assert.deepEqual(mail.sent.at(-1).to, [{ email: 'amina@sas.co.tz' }]);
+    assert.equal((await amina('/auth/email/start', 'POST', { email: 'amina@sas.co.tz' })).body.error, 'too_soon');
+    const wrong = code === '000000' ? '111111' : '000000';
+    assert.equal((await amina('/auth/email/verify', 'POST', { email: 'amina@sas.co.tz', code: wrong })).body.error, 'wrong_code');
+    const ok = await amina('/auth/email/verify', 'POST', { email: 'amina@sas.co.tz', code });
+    assert.equal(ok.status, 200, JSON.stringify(ok.body));
+    assert.deepEqual((await amina('/auth/session')).body, { role: 'admin', email: 'amina@sas.co.tz', link: null });
+    // A code works once.
+    assert.equal((await browser()('/auth/email/verify', 'POST', { email: 'amina@sas.co.tz', code })).body.error, 'code_expired');
 
-    refuse = false;
-    const r = await me('/p/admin/code', 'POST', { email: 'Ops@SAS.co.tz' });
-    assert.equal(r.status, 200, JSON.stringify(r.body));
-    assert.match(r.body.code, /^R-\d{6}$/);
-    assert.notEqual(r.body.code, ADMIN);
-    const mail = sent.at(-1);
-    assert.deepEqual(mail.to, [{ email: 'ops@sas.co.tz' }]);
-    assert.ok(mail.text.includes(`New code: ${r.body.code}`));
+    // A stranger gets the same answer, but no email.
+    const before = mail.sent.length;
+    assert.equal((await browser()('/auth/email/start', 'POST', { email: 'stranger@x.com' })).status, 200);
+    assert.equal(mail.sent.length, before);
 
-    // This session stays; the other team session is signed out; only the new code opens.
-    assert.equal((await me('/p')).body.adminEmail, 'ops@sas.co.tz');
-    assert.equal((await other('/p')).status, 401);
-    assert.equal((await browser()('/auth/login', 'POST', { code: ADMIN })).status, 401);
-    await signIn(r.body.code);
+    // Amina adds Juma (the note names her); Juma signs in.
+    await amina('/p/team', 'POST', { email: 'juma@sas.co.tz' });
+    assert.match(mail.sent.at(-1).text, /amina@sas\.co\.tz added you/);
+    const juma = browser();
+    await juma('/auth/email/start', 'POST', { email: 'juma@sas.co.tz' });
+    assert.equal((await juma('/auth/email/verify', 'POST', { email: 'juma@sas.co.tz', code: codeIn(mail.sent.at(-1)) })).status, 200);
 
-    // A client cannot reset the team code.
+    // Nobody removes themselves. Removing Juma signs him out and nobody else.
+    assert.equal((await amina('/p/team/remove', 'POST', { email: 'amina@sas.co.tz' })).body.error, 'self');
+    const removed = await amina('/p/team/remove', 'POST', { email: 'juma@sas.co.tz' });
+    assert.deepEqual(removed.body.team.map((m) => m.email), ['amina@sas.co.tz']);
+    assert.equal((await juma('/p')).status, 401);
+    assert.equal((await amina('/p')).status, 200);
+    assert.equal((await backup('/p')).status, 200);
+    const n = mail.sent.length;
+    await browser()('/auth/email/start', 'POST', { email: 'juma@sas.co.tz' });
+    assert.equal(mail.sent.length, n);
+
+    // A client never sees or changes the team.
     const c = await signIn(link.code, link.token);
-    assert.equal((await c('/p/admin/code', 'POST', { email: 'x@y.com' })).status, 403);
+    assert.equal((await c('/p')).body.team, undefined);
+    assert.equal((await c('/p/team', 'POST', { email: 'x@y.com' })).status, 403);
   } finally {
-    globalThis.fetch = realFetch;
-    if (before === undefined) delete process.env.MAIL_TRAP; else process.env.MAIL_TRAP = before;
-    db.prepare('UPDATE projects SET admin_code = NULL, admin_email = NULL').run();
+    mail.restore();
+    db.prepare('DELETE FROM team_members').run();
+  }
+});
+
+test('an empty team list starts from TEAM_EMAILS once, and a removal sticks', () => {
+  const before = process.env.TEAM_EMAILS;
+  const local = openDb(':memory:');
+  try {
+    const { lastInsertRowid: p } = local.prepare("INSERT INTO projects (title, admin_email) VALUES ('T', 'ops@sas.co.tz')").run();
+    process.env.TEAM_EMAILS = 'A@sas.co.tz, b@sas.co.tz;bad';
+    createApp(local);
+    const list = () => local.prepare('SELECT email FROM team_members WHERE project_id = ? ORDER BY email').all(p).map((r) => r.email);
+    assert.deepEqual(list(), ['a@sas.co.tz', 'b@sas.co.tz', 'ops@sas.co.tz']);
+    local.prepare("DELETE FROM team_members WHERE email = 'b@sas.co.tz'").run();
+    createApp(local);
+    assert.deepEqual(list(), ['a@sas.co.tz', 'ops@sas.co.tz']);
+  } finally {
+    if (before === undefined) delete process.env.TEAM_EMAILS; else process.env.TEAM_EMAILS = before;
+    local.close();
   }
 });

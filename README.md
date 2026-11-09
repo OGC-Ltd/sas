@@ -32,7 +32,7 @@ Each shipment can carry an ETA (expected arrival day), picked on a calendar and 
 
 | | SAS team | RAI |
 | --- | --- | --- |
-| Signs in with | the admin code at `/signin` | their link `/c/<token>` and its code `R-######` |
+| Signs in with | their own email at `/signin`, then a 6-digit code emailed to it | their link `/c/<token>` and its code `R-######` |
 | Shipments | add, edit and delete them; every field can be corrected | read them, by shipping line and phase |
 | Consignment number | typed by hand; unique among live shipments (any case) | — |
 | Taxes and charges | name, amount and currency (TZS or USD) per line | see each line and the totals per currency |
@@ -61,7 +61,7 @@ npm run seed -- --sample   # creates the tracker, adds DEMO shipments, prints RA
 npm run dev                # API on :3110, app on http://localhost:5177
 ```
 
-Open `/signin` and enter the admin code for the SAS team view. Use the printed link and code for RAI's view. Leave out `--sample` for an empty tracker.
+Open `/signin`, choose **Use the backup code** and enter the admin code for the SAS team view (or add `TEAM_EMAILS` and sign in by email). Use the printed link and code for RAI's view. Leave out `--sample` for an empty tracker.
 
 ```bash
 npm test       # 23 server tests (node:test)
@@ -72,7 +72,7 @@ npm test       # 23 server tests (node:test)
 Live at **https://sas.raioperations.com**, on the same server as project-manager (`13.246.242.87`).
 
 - **The proxy is project-manager's Caddy.** It owns ports 80 and 443 and loads every file in `~/project-manager/sites/`. This repo's [`sas.caddy`](sas.caddy) is the SAS site block there; Caddy reaches the `sas` container over the shared Docker network `edge` and renews the certificate itself.
-- **The app** lives in `~/sas` on the server: [`compose.yaml`](compose.yaml), plus a `.env` holding `ADMIN_CODE`, `BASE_URL`, `IMAGE` and `MAIL_TRAP`.
+- **The app** lives in `~/sas` on the server: [`compose.yaml`](compose.yaml), plus a `.env` holding `ADMIN_CODE`, `BASE_URL`, `IMAGE`, `MAIL_TRAP` and (optionally) `TEAM_EMAILS`.
 - **Deploys:** every push to `main` goes live after the tests pass. The deploy job reads `DEPLOY_HOST`, `DEPLOY_USER`, `DEPLOY_KEY` and `DEPLOY_KNOWN_HOSTS` from this repo's `production` environment:
 
 ```
@@ -105,7 +105,8 @@ All settings are environment variables. In Docker they come from `.env` (see [`.
 
 | Variable | Default | What it does |
 | --- | --- | --- |
-| `ADMIN_CODE` | built-in development code | Opens the team view until the team resets its code in the app (Team code); from then on the code saved in the database wins. |
+| `ADMIN_CODE` | built-in development code | The backup code: opens the team view from **Use the backup code** on `/signin`, for when email is down. A code the team reset to before email sign-in existed is kept in the database and wins over this. |
+| `TEAM_EMAILS` | — | Comma-separated emails that start the team list. Read only while the list is empty; after that the team adds and removes people in the app (**Team**). |
 | `PORT` | `3100` | HTTP port |
 | `HOST` | `127.0.0.1` | Interface to bind (`0.0.0.0` in the container) |
 | `DB_FILE` | `data/sas-shipments.db` | SQLite database file |
@@ -113,7 +114,7 @@ All settings are environment variables. In Docker they come from `.env` (see [`.
 | `BASE_URL` | `http://localhost:5176` | Public address used when links are printed |
 | `COOKIE_SECURE` | off (`1` in Docker) | Send the session cookie over HTTPS only |
 | `TRUST_PROXY` | off (`1` in Docker) | Proxy hops to trust for the client’s IP, so sign-in limits count each client separately |
-| `MAIL_TRAP` | — | Mailtrap sending token. Turns on emailing a client's link and code, and resetting the team code by email |
+| `MAIL_TRAP` | — | Mailtrap sending token. Turns on team sign-in by email, the note to someone added to the team, and emailing a client's link and code |
 | `MAIL_FROM_EMAIL` | `no-reply@sas.raioperations.com` | Sender address; must be on `sas.raioperations.com`, the domain verified in Mailtrap (the token only works for it) |
 
 ## Client access
@@ -143,7 +144,9 @@ A JSON API under `/api`. Everything except health and sign-in needs the session 
 | --- | --- | --- | --- |
 | `GET` | `/api/health` | anyone | Liveness check |
 | `GET` | `/api/auth/session` | anyone | Current session, if any |
-| `POST` | `/api/auth/login` | anyone | Sign in with `{ code }` (team) or `{ token, code }` (client) |
+| `POST` | `/api/auth/login` | anyone | Sign in with `{ token, code }` (client) or `{ code }` (the team's backup code) |
+| `POST` | `/api/auth/email/start` | anyone | Email a sign-in code to `{ email }` if it is on the team list (same answer either way) |
+| `POST` | `/api/auth/email/verify` | anyone | Sign in with `{ email, code }` |
 | `POST` | `/api/auth/logout` | signed in | End the session |
 | `GET` | `/api/p/` | signed in | Project snapshot for this viewer |
 | `GET` | `/api/p/stream` | signed in | Server-sent events: changes, typing, presence |
@@ -156,12 +159,14 @@ A JSON API under `/api`. Everything except health and sign-in needs the session 
 | `POST` | `/api/p/items/:no/files` | team | Upload a file (raw body, `X-File-Name` header) |
 | `GET` | `/api/p/files/:id` | signed in | Open a file; add `?download=1` to download |
 | `POST` | `/api/p/links`, `/api/p/links/:id/{expiry,revoke,reactivate,code}` | team | Manage client links |
+| `POST` | `/api/p/team`, `/api/p/team/remove` | team | Add or remove `{ email }` on the team list; removing signs that person out |
 
 Writes must be sent as `application/json`; anything else gets a `415`. A cross-site form can’t send that without a CORS preflight. File uploads are the one exception, because their required custom header forces the same preflight.
 
 ## Security
 
 - **Sign-in limits:** wrong codes are rate-limited. Five failures on one link, or ten from one IP address, lock sign-in for 15 minutes.
+- **Team sign-in codes** last 10 minutes, work once and die after 5 wrong tries. One address gets a new code at most every 30 seconds, one IP address at most 10 per 15 minutes. Asking for a code gives the same answer whether or not the email is on the team list.
 - **Session cookies** are `HttpOnly` and `SameSite=Lax`, and `Secure` when `COOKIE_SECURE=1`. The database stores only a hash of each cookie.
 - **Uploaded files:**
   - Stored under random names, so nothing a user typed becomes a file path.
