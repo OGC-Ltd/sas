@@ -1,0 +1,28 @@
+// The top bar: brand and the access badge.
+
+/* Hallmark · component: header · genre: modern-minimal · theme: project Foundations tokens (preserved)
+ * corners: slight (--radius 4px, --radius-sm 2px); the .ring progress gauges stay circular
+ * states: static (no interactive elements; logo and access badge are informational)
+ * contrast: brand-name ink on surface 17:1 · context muted on surface 5.9:1 · badge text 9.6:1
+ */
+.topbar {
+  position: sticky; top: 0; z-index: 10;
+  background: color-mix(in srgb, var(--surface) 94%, transparent);
+  -webkit-backdrop-filter: saturate(1.4) blur(10px);
+  backdrop-filter: saturate(1.4) blur(10px);
+  border-bottom: 1px solid var(--rule);
+}
+.topbar-inner { height: 64px; display: flex; align-items: center; justify-content: space-between; gap: 16px; }
+.topbar-actions { display: flex; align-items: center; gap: 8px; flex: 0 0 auto; }
+
+.brand { display: flex; align-items: center; gap: 14px; min-width: 0; }
+.brand img { display: block; height: 32px; width: auto; flex: 0 0 auto; }
+.brand-rule { flex: 0 0 auto; width: 1px; height: 28px; background: var(--rule); }
+.brand-text { display: flex; flex-direction: column; gap: 1px; min-width: 0; line-height: 1.25; }
+.brand-name { font-size: 15px; font-weight: 600; letter-spacing: -0.01em; color: var(--ink); white-space: nowrap; }
+.brand-context { font-size: 12px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+.access { flex: 0 0 auto; display: inline-flex; align-items: stretch; height: 30px; border: 1px solid var(--rule); background: var(--surface); font-size: 12px; font-weight: 500; color: var(--progress); white-space: nowrap; overflow: hidden; }
+.access-role { display: inline-flex; align-items: center; gap: 7px; padding: 0 11px 0 4px; }
+.access-icon { width: 22px; height: 22px; background: var(--ok-bg); color: var(--accent); display: inline-flex; align-items: center; justify-content: center; }
+.access-scope { display: inline-flex; align-items: center; padding: 0 12px; border-left: 1px solid var(--rule); background: var(--surface-2); color: var(--muted); }

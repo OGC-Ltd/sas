@@ -1,0 +1,86 @@
+// Number badges, decisions, feedback and side-panel fixes.
+@use 'breakpoints' as *;
+
+/* Hallmark · fix: number badges · genre: modern-minimal · theme: project tokens
+ * A lone digit in a round badge must sit on the optical centre. Tabular figures give "1" the
+ * width of "0" with the stroke off to one side, so badges use proportional figures; text-box
+ * trims the line to cap height and baseline so flex centring lands on the digits themselves.
+ */
+.unread, .decide-count, .cl-view-n { font-variant-numeric: proportional-nums; line-height: 1; text-box: trim-both cap alphabetic; }
+
+/* Hallmark · component: reject decision · genre: modern-minimal · theme: project tokens
+ * states: default · hover · focus (shared .btn ring) · active (shared) · disabled · loading (aria-busy, "Sending…") · error (field-err) · success (dock line + chip)
+ * Rejection is the strongest outcome, so it reads strongest: a solid red chip and segment where
+ * "Changes requested" is tinted; the Reject button is quiet (red text) until the reason is written,
+ * and only the final "Reject version N" is a solid red action.
+ */
+.chip-rejected { background: var(--chg-fg); color: var(--surface); }
+.segments .s-rejected { background: var(--chg-ink); }
+.btn-reject { color: var(--chg-fg); }
+.btn-reject:hover:not(:disabled) { background: var(--chg-bg); border-color: var(--chg-seg); }
+.btn-danger { border: 0; background: var(--chg-fg); color: var(--surface); }
+.btn-danger:hover:not(:disabled) { background: var(--chg-ink); }
+.btn-danger:disabled, .btn-reject:disabled { opacity: 0.55; }
+.m-banner-rejected { background: var(--chg-fg); color: var(--surface); }
+/* Phone: three choices share the bar evenly. */
+.m-bar:has(> :nth-child(3)) { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.m-bar:has(> :nth-child(3)) .btn { padding: 0 8px; }
+
+/* Hallmark · component: client feedback (entry list + composer) · genre: modern-minimal · theme: project tokens
+ * states: default · hover · focus · active · disabled · loading (Sending…/Uploading… + picker bar) · error (field-err) · success (entry appears, toast)
+ * Feedback is a record, not a chat: entries are ruled blocks with the sender and version on top,
+ * links as one-line chips (host bold, path muted, opens in a new tab), files in the shared file list.
+ */
+.fb-intro { margin-top: 2px; font-size: 13px; color: var(--muted); }
+.fb-list { list-style: none; margin: 12px 0 0; padding: 0; display: flex; flex-direction: column; gap: 10px; }
+.fb-entry { min-width: 0; padding: 12px 14px 14px; border: 1px solid var(--rule); border-left: 3px solid var(--accent); border-radius: var(--radius); background: var(--surface); }
+.fb-meta { display: flex; align-items: baseline; flex-wrap: wrap; gap: 4px 10px; font-size: 12px; color: var(--muted); }
+.fb-from { font-weight: 600; color: var(--ink); font-size: 13px; }
+.fb-remove { margin-left: auto; height: auto; padding: 0; font-size: 12px; color: var(--ink-2); }
+.fb-remove:hover:not(:disabled) { color: var(--chg-fg); }
+.fb-text { margin-top: 6px; font-size: 14px; line-height: 1.55; color: var(--ink-body); white-space: pre-wrap; overflow-wrap: anywhere; }
+.fb-links { list-style: none; margin: 10px 0 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
+.fb-links li { display: flex; align-items: center; gap: 4px; min-width: 0; }
+.fb-link { display: inline-flex; align-items: center; gap: 6px; min-width: 0; max-width: 100%; height: 32px; padding: 0 10px; border: 1px solid var(--rule); border-radius: var(--radius); background: var(--surface-2); color: var(--ink); font-size: 13px; text-decoration: none; }
+.fb-link > svg { flex: 0 0 auto; color: var(--muted); }
+.fb-link-host { flex: 0 0 auto; font-weight: 600; white-space: nowrap; }
+.fb-link-rest { min-width: 0; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+a.fb-link:hover { border-color: var(--accent); background: var(--surface); }
+a.fb-link:hover > svg { color: var(--accent); }
+a.fb-link:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+a.fb-link:active { transform: translateY(1px); }
+.fb-entry .files { margin-top: 10px; }
+.fb-confirm { margin-top: 12px; }
+.fb-add { margin-top: 12px; height: 36px; }
+.fb-form { margin-top: 12px; padding: 14px; border: 1px solid var(--rule); border-radius: var(--radius); background: var(--surface-2); }
+.fb-form textarea { resize: vertical; }
+.fb-label { margin-top: 14px; }
+.fb-link-add { display: flex; gap: 8px; min-width: 0; }
+.fb-link-add .field { flex: 1 1 auto; min-width: 0; margin-top: 0; }
+.fb-link-add .btn { flex: 0 0 auto; height: 40px; white-space: nowrap; }
+.fb-links-edit .fb-link { flex: 0 1 auto; background: var(--surface); }
+.fb-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 16px; }
+.fb-actions .btn { height: 40px; }
+@include below($sheet) {
+  .fb-link-add { flex-direction: column; }
+  .fb-link-add .btn { width: 100%; }
+  .fb-actions .btn { flex: 1 1 0; }
+}
+/* Inside an entry the panel is narrow: Preview goes icon-only so the file name keeps the room. */
+.fb-entry .file-preview { width: 32px; padding: 0; justify-content: center; }
+.fb-entry .file-preview span { display: none; }
+.fb-entry .file-row { padding-left: 10px; gap: 10px; }
+
+/* Hallmark · fix: item side panel, no sideways scroll · genre: modern-minimal · theme: project tokens
+ * The panel scrolls one way only. Its middle never scrolls sideways (a fractional section width was
+ * enough to raise a horizontal bar), every section is held to the panel's width, and the
+ * conversation's "With" row lets the recipient select shrink (a long client name truncates inside it)
+ * while the label and the presence keep their words, all on one line.
+ */
+.review-scroll { overflow-x: hidden; }
+.review-scroll > * { min-width: 0; max-width: 100%; }
+.conv-with { flex-wrap: nowrap; min-width: 0; }
+.conv-with label { flex: 0 0 auto; }
+.conv-with .conv-to { flex: 0 1 auto; min-width: 0; text-overflow: ellipsis; }
+.conv-with .presence { flex: 0 0 auto; max-width: 100%; }
+.review-meta { min-width: 0; flex-wrap: wrap; gap: 4px 12px; }

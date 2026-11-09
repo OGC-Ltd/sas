@@ -1,0 +1,14 @@
+{
+  // The API. Node strips the types at run time, so only syntax it can erase is allowed
+  // (no enums, namespaces or constructor parameter properties) and imports name the .ts file.
+  "extends": "./tsconfig.base.json",
+  "compilerOptions": {
+    "module": "NodeNext",
+    "moduleResolution": "NodeNext",
+    "lib": ["ES2023"],
+    "types": ["node"],
+    "allowImportingTsExtensions": true,
+    "erasableSyntaxOnly": true
+  },
+  "include": ["server", "shared", "vite.config.ts"]
+}

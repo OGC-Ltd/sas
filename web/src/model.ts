@@ -1,0 +1,106 @@
+// Derivations shared by the RAI (client) and SAS (team) views. Both read the same snapshot.
+// A shipment is an item: site = shipping line, title = consignment number, info = status.
+import type { Charge, Item } from '../../shared/api';
+
+export const pad2 = (n: number) => String(n).padStart(2, '0');
+export const plural = (n: number, one: string, many = one + 's') => `${n} ${n === 1 ? one : many}`;
+export const avg = (items: Pick<Item, 'pct'>[]) => (items.length ? Math.round(items.reduce((a, i) => a + i.pct, 0) / items.length) : 0);
+
+export type PhaseKey = 'origin' | 'transit' | 'clearance' | 'exit';
+export interface Phase {
+  key: PhaseKey;
+  label: string;
+  note: string;
+  // First and last stage index in the phase.
+  from: number;
+  to: number;
+  color: string;
+}
+
+// The 13 stages fall into four phases, used for the overview tiles, the status bar and the tabs.
+export const PHASES: Phase[] = [
+  { key: 'origin', label: 'At origin', note: 'Loading, export clearance, departure', from: 0, to: 2, color: 'var(--ph-origin)' },
+  { key: 'transit', label: 'On the water', note: 'Ocean transit', from: 3, to: 3, color: 'var(--ph-transit)' },
+  { key: 'clearance', label: 'Port & customs', note: 'Receiving to delivery order', from: 4, to: 11, color: 'var(--ph-clearance)' },
+  { key: 'exit', label: 'Final exit', note: 'Leaving port for destination', from: 12, to: 12, color: 'var(--ph-exit)' }
+];
+export const stageIndex = (stages: string[], it: Pick<Item, 'stage'>) => Math.max(0, stages.indexOf(it.stage));
+export const phaseOf = (stages: string[], it: Pick<Item, 'stage'>) => {
+  const i = stageIndex(stages, it);
+  return PHASES.find((p) => i >= p.from && i <= p.to) || PHASES[0];
+};
+export const stepLabel = (stages: string[], it: Pick<Item, 'stage'>) => `Stage ${stageIndex(stages, it) + 1} of ${stages.length}`;
+
+// Past its finish date and not yet at the last stage.
+export function isOverdue(stages: string[], it: Pick<Item, 'stage' | 'finishDate'>, now = new Date()) {
+  if (!it.finishDate || stageIndex(stages, it) >= stages.length - 1) return false;
+  return it.finishDate < isoDay(now);
+}
+export const isoDay = (d: Date) => `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`;
+
+export function overview(stages: string[], items: Item[]) {
+  const counts = Object.fromEntries(PHASES.map((p) => [p.key, 0])) as Record<PhaseKey, number>;
+  for (const it of items) counts[phaseOf(stages, it).key] += 1;
+  return {
+    total: items.length,
+    pct: avg(items),
+    overdue: items.filter((it) => isOverdue(stages, it)).length,
+    phases: PHASES.map((p) => ({ ...p, count: counts[p.key] })),
+    segs: PHASES.filter((p) => counts[p.key]).map((p) => ({ key: p.key, label: p.label, count: counts[p.key], color: p.color }))
+  };
+}
+
+// Charges due, summed per currency: [['TZS', 123], ['USD', 45]].
+export type Totals = [currency: string, amount: number][];
+
+// One group per shipping line, in the order lines first appear.
+export function lineStats(items: Item[], lines: string[]) {
+  return lines.map((line) => {
+    const its = items.filter((i) => i.site === line);
+    return { site: line, items: its, pct: avg(its), total: its.length, charges: chargeTotals(its) };
+  });
+}
+
+// Taxes and charges due, summed per currency.
+export function chargeTotals(items: { charges?: Charge[] }[]): Totals {
+  const sum: Record<string, number> = {};
+  for (const it of items) for (const c of it.charges || []) sum[c.currency] = (sum[c.currency] || 0) + c.amount;
+  return Object.entries(sum).filter(([, n]) => n > 0).sort(([a], [b]) => a.localeCompare(b));
+}
+const NUM = new Intl.NumberFormat('en-US', { maximumFractionDigits: 2 });
+export const money = (amount: number, currency: string) => `${currency} ${NUM.format(amount)}`;
+export const moneyList = (totals: Totals) => (totals.length ? totals.map(([c, n]) => money(n, c)).join(' · ') : '—');
+
+const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+// A moment (ISO string, or a Date) for display; nothing shows as a dash.
+type Moment = string | Date | null | undefined;
+export function when(iso: Moment, now = Date.now()) {
+  if (!iso) return '—';
+  const d = new Date(iso);
+  const mins = Math.floor((now - d.getTime()) / 60000);
+  if (mins < 1) return 'Just now';
+  if (mins < 60) return `${mins} min ago`;
+  const today = new Date(now);
+  if (d.toDateString() === today.toDateString()) return `${pad2(d.getHours())}:${pad2(d.getMinutes())}`;
+  return `${d.getDate()} ${MONTHS[d.getMonth()]}${d.getFullYear() === today.getFullYear() ? '' : ' ' + d.getFullYear()}`;
+}
+export function dateLong(iso: Moment) {
+  if (!iso) return '—';
+  const d = new Date(iso);
+  return `${d.getDate()} ${MONTHS[d.getMonth()]} ${d.getFullYear()}`;
+}
+export function dateTimeLong(iso: Moment) {
+  if (!iso) return '—';
+  const d = new Date(iso);
+  return `${dateLong(iso)} · ${pad2(d.getHours())}:${pad2(d.getMinutes())}`;
+}
+// A calendar day (YYYY-MM-DD) as written, with no time-zone shift.
+export function day(ymd: string | null | undefined) {
+  if (!ymd) return '—';
+  const [y, m, d] = ymd.split('-').map(Number);
+  return `${d} ${MONTHS[m - 1]} ${y}`;
+}
+export const dayShort = (ymd: string | null | undefined) => (ymd ? day(ymd).replace(/ \d{4}$/, '') : '—');
+export const etaLabel = (it: Pick<Item, 'eta'>) => (it.eta ? `ETA ${dayShort(it.eta)}` : 'No ETA');
+export const dateRange = (it: Pick<Item, 'startDate' | 'finishDate'>) =>
+  (it.startDate || it.finishDate ? `${dayShort(it.startDate)} → ${dayShort(it.finishDate)}` : 'No dates set');

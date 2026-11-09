@@ -1,0 +1,51 @@
+// The sign-in page.
+@use 'breakpoints' as *;
+
+/* Hallmark · component: form (access gate) · genre: modern-minimal · theme: project tokens
+ * states: default · hover · focus · active · disabled (neutral, not faded accent) · loading (Checking…) · error (field + alert) · success (opens the review)
+ * contrast: pass — body --ink-2 on --surface, help --muted, error --chg-fg, notice --await-ink on --await-bg
+ * pre-emit critique: P4 H5 E5 S4 R5 V4
+ * Shape: one framed card — brand bar · left-aligned form · "no code?" footer — on the page paper.
+ */
+.gate { min-height: 100vh; min-height: 100dvh; padding: 48px 16px 24px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 20px; }
+.gate-card { width: 100%; max-width: 420px; background: var(--surface); border: 1px solid var(--rule); border-radius: var(--radius); box-shadow: 0 1px 2px var(--shadow-soft); }
+.gate-brand { display: flex; align-items: center; gap: 10px; padding: 14px 24px; border-bottom: 1px solid var(--rule-soft); }
+.gate-brand img { width: 22px; height: 22px; object-fit: contain; }
+.gate-brand-name { font-size: 13px; font-weight: 600; }
+.gate-brand-ctx { margin-left: auto; font-size: 12px; color: var(--muted); white-space: nowrap; }
+.gate-body { padding: 28px 24px 24px; }
+.gate-body h1 { font-size: 22px; line-height: 1.25; font-weight: 600; letter-spacing: -0.015em; overflow-wrap: anywhere; }
+.gate-lede { margin-top: 6px; font-size: 14px; font-style: italic; color: var(--ink-2); }
+.gate-notice { margin-top: 16px; padding: 10px 12px; background: var(--await-bg); color: var(--await-ink); font-size: 13px; border-radius: var(--radius); }
+.gate-form { margin-top: 24px; }
+
+/* Field and reveal toggle share one frame, so the toggle reads as part of the input. */
+.gate-field { display: flex; margin-top: 6px; height: 48px; border: 1px solid var(--control); border-radius: var(--radius); background: var(--surface); }
+.gate-field:hover { border-color: var(--ink-2); }
+.gate-field:focus-within { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
+.gate-field.is-error { border-color: var(--chg-fg); box-shadow: 0 0 0 1px var(--chg-fg); }
+.gate-prefix { display: inline-flex; align-items: center; padding: 0 2px 0 12px; font-family: var(--mono); font-size: 15px; letter-spacing: 0.04em; color: var(--muted); user-select: none; }
+.gate-field input::placeholder { color: var(--faint); }
+.gate-field input { flex: 1 1 auto; min-width: 0; padding: 0 12px 0 0; border: 0; background: none; font-family: var(--mono); font-size: 15px; letter-spacing: 0.04em; color: var(--ink); }
+.gate-field input:focus { outline: none; }
+.gate-reveal { flex: 0 0 auto; padding: 0 14px; border: 0; border-left: 1px solid var(--rule); background: none; font-size: 13px; font-weight: 500; color: var(--ink-2); cursor: pointer; }
+.gate-reveal:hover { background: var(--sunk); color: var(--ink); }
+.gate-reveal:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.gate-reveal:active { background: var(--track); }
+.gate-reveal[aria-pressed="true"] { color: var(--accent); }
+.gate-msg { margin-top: 6px; font-size: 12px; color: var(--muted); }
+.gate-err { color: var(--chg-fg); }
+
+.gate-submit { width: 100%; height: 48px; margin-top: 20px; border: 0; background: var(--accent); color: var(--surface); font-size: 15px; }
+.gate-submit:hover:not(:disabled) { background: var(--accent-hover); }
+.gate-submit:disabled { opacity: 1; background: var(--track); color: var(--faint); cursor: not-allowed; }
+.gate-submit[aria-busy="true"] { background: var(--accent); color: var(--surface); cursor: progress; }
+
+.gate-card-foot { display: flex; align-items: flex-start; gap: 8px; padding: 14px 24px; border-top: 1px solid var(--rule-soft); background: var(--surface-2); font-size: 13px; color: var(--ink-2); }
+.gate-lock { display: inline-flex; margin-top: 2px; color: var(--muted); }
+.gate-legal { font-size: 12px; color: var(--muted); }
+
+@include below(480px) {
+  .gate { justify-content: flex-start; padding-top: 24px; }
+  .gate-brand, .gate-body, .gate-card-foot { padding-left: 20px; padding-right: 20px; }
+}

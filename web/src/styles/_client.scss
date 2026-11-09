@@ -1,0 +1,87 @@
+// The client hero title and the shipment panel.
+@use 'breakpoints' as *;
+
+/* Hallmark · component: client hero title · genre: modern-minimal · theme: project tokens
+ * states: default · empty (nothing waiting) — static text, no interactive states
+ * contrast: pass — count in --accent on --paper, sentence --ink, sub --ink-2
+ * pre-emit critique: P4 H5 E5 S5 R5 V4
+ */
+.hero-decide { padding: 24px 0 20px; align-items: center; }
+.decide-head { flex: 1 1 360px; min-width: 0; }
+.hero-decide .decide-title, .decide-title { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 8px; font-size: 20px; line-height: 1.3; font-weight: 600; letter-spacing: -0.01em; overflow-wrap: anywhere; }
+.decide-count { display: inline-flex; align-items: center; justify-content: center; min-width: 32px; height: 32px; padding: 0 8px; border-radius: var(--radius); background: var(--await-bg); color: var(--await-ink); font-size: 18px; font-weight: 600; align-self: center; }
+.decide-sub { margin-top: 4px; font-size: 13px; color: var(--ink-2); }
+.m-decide-head { margin-top: 6px; }
+
+
+/* Hallmark · component: card (client review panel) · genre: modern-minimal · theme: project tokens
+ * states: default · hover · focus · active · disabled · loading (aria-busy, Sending…) · error (reason alert) · success (approved line + Undo)
+ * contrast: pass — dock on --surface-2 with --ink-2 notes; fold summaries in --ink
+ * pre-emit critique: P4 H5 E4 S4 R5 V4
+ * Shape: fixed head · scrolling body · pinned decision dock. History folds; older messages fold.
+ */
+.review { position: sticky; top: 80px; display: flex; flex-direction: column; max-height: calc(100dvh - 96px); overflow: hidden; }
+.review-head { flex: 0 0 auto; padding: 20px 24px 16px; border-bottom: 1px solid var(--rule); }
+.review-meta { display: flex; justify-content: space-between; gap: 12px; }
+.review-head h2 { overflow-wrap: anywhere; }
+.review-head-status { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.review-delete { flex: 0 0 36px; margin: 0; }
+.review-head-dates { display: flex; flex-wrap: wrap; gap: 4px 14px; margin-top: 10px; color: var(--muted); font-size: 11px; line-height: 1.4; font-variant-numeric: tabular-nums; }
+.review-head-dates span { white-space: nowrap; }
+.m-item-head { padding-bottom: 14px; border-bottom: 1px solid var(--rule-soft); }
+.m-item-head .review-head-dates { font-size: 12px; }
+.review-scroll { flex: 1 1 auto; min-height: 0; overflow-y: auto; overscroll-behavior: contain; }
+.review-scroll > .detail-sec:last-child { border-bottom: 0; }
+.review-update { font-size: 15px; color: var(--ink-body); overflow-wrap: anywhere; }
+.review-facts { margin: 16px 0 0; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px 16px; }
+.review-facts dt { font-size: 12px; font-weight: 500; color: var(--muted); }
+.review-facts dd { margin: 2px 0 0; font-size: 13px; }
+.review-pct { display: flex; flex-direction: column; gap: 6px; }
+.review-pct .bar { width: 100%; }
+.review-sec-head { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; }
+.review-compose { min-height: 64px; resize: vertical; }
+.review-compose-foot { display: flex; justify-content: space-between; align-items: center; gap: 12px; margin-top: 10px; flex-wrap: wrap; }
+.review-compose-foot .btn { white-space: nowrap; }
+.deleted-items { margin: 16px 0; padding: 14px 18px; border: 1px solid var(--rule); background: var(--surface); color: var(--ink-2); font-size: 13px; }
+.deleted-items p { margin: 0 0 8px; }
+.deleted-items ul { display: grid; gap: 6px; margin: 0; padding: 0; list-style: none; }
+.deleted-items li { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.deleted-item-undo { display: inline-flex; align-items: center; gap: 8px; flex: 0 0 auto; }
+.deleted-items .btn-link { flex: 0 0 auto; padding: 4px 8px; }
+.deleted-items .btn-link:disabled { opacity: .5; cursor: wait; }
+
+.thread-more { display: inline-flex; align-items: center; gap: 6px; height: 32px; margin-top: 10px; padding: 0 10px 0 8px; border: 1px solid var(--rule); border-radius: var(--radius); background: var(--surface); color: var(--ink-2); font-size: 13px; font-weight: 500; cursor: pointer; }
+.thread-more-chev { display: inline-flex; transform: rotate(180deg); }
+.thread-more:hover { background: var(--sunk); color: var(--ink); }
+.thread-more:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.thread-more:active { transform: translateY(1px); }
+
+.history-fold > summary { display: flex; align-items: center; gap: 8px; min-height: 32px; list-style: none; cursor: pointer; border-radius: var(--radius); }
+.history-fold > summary::-webkit-details-marker { display: none; }
+.history-fold-title { font-size: 14px; font-weight: 600; }
+.history-fold-chev { display: inline-flex; margin-left: auto; color: var(--muted); transform: rotate(-90deg); transition: transform 150ms cubic-bezier(0.2, 0, 0, 1); }
+.history-fold[open] .history-fold-chev { transform: none; color: var(--ink-2); }
+.history-fold > summary:hover .history-fold-title { text-decoration: underline; text-underline-offset: 3px; }
+.history-fold > summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.m-history { margin-top: 24px; padding-top: 16px; border-top: 1px solid var(--rule-soft); }
+@include reduced-motion { .history-fold-chev { transition: none; } }
+
+.review-dock { flex: 0 0 auto; padding: 14px 24px 16px; border-top: 1px solid var(--rule); background: var(--surface-2); }
+.review-dock-awaiting { box-shadow: inset 3px 0 0 var(--await-fg); }
+.review-dock-note { font-size: 13px; color: var(--ink-2); }
+.review-dock-actions { display: flex; justify-content: flex-end; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
+.review-dock-actions .btn { white-space: nowrap; }
+.review-dock-line { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; font-size: 14px; }
+.review-dock-line p { display: flex; gap: 8px; }
+.review-dock .field { background: var(--surface); }
+.review-dock .hint-warn { padding: 8px 10px; }
+
+@include below($tablet) {
+  .review.open { display: flex; position: fixed; top: 0; max-height: none; }
+  .review-dock { padding-bottom: calc(16px + env(safe-area-inset-bottom)); }
+}
+@include below($sheet) {
+  .review-head, .review-scroll > .detail-sec, .review-dock { padding-left: 16px; padding-right: 16px; }
+  .review-facts { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .review-dock-actions .btn { flex: 1 1 0; }
+}

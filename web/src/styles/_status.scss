@@ -1,0 +1,86 @@
+// Log out, conversation threads, presence and typing, the page loader.
+@use 'breakpoints' as *;
+
+/* Hallmark · component: button (log out) · genre: modern-minimal · theme: project tokens
+ * states: default · hover · focus · active · disabled · loading (Logging out…) · error (n/a: signs out locally either way) · success (gate shows)
+ * contrast: pass — --ink-2 on --surface; icon in --muted
+ * pre-emit critique: P4 H5 E5 S4 R5 V4 — sized to the 30px access badge beside it, quieter than any page action
+ */
+.topbar-actions .logout-btn { height: 30px; padding: 0 10px 0 8px; gap: 6px; border: 1px solid var(--rule); background: var(--surface); font-size: 12px; font-weight: 500; color: var(--ink-2); }
+.topbar-actions .logout-btn svg, .m-top .logout-btn svg { width: 14px; height: 14px; color: var(--muted); }
+.logout-btn:hover:not(:disabled) { background: var(--sunk); color: var(--ink); }
+.logout-btn:hover:not(:disabled) svg { color: var(--ink-2); }
+.logout-btn[aria-busy="true"] { cursor: progress; }
+.m-top .logout-btn { width: 32px; height: 32px; padding: 0; gap: 0; border: 1px solid var(--rule); background: var(--surface); }
+.m-top .logout-btn span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+@include below($phone) {
+  .topbar-actions .logout-btn { width: 30px; padding: 0; gap: 0; }
+  .topbar-actions .logout-btn span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+}
+
+
+/* Hallmark · component: conversation (threads, unread) · genre: modern-minimal · theme: project tokens
+ * states: default · hover · focus · active · disabled · loading · error · success (inherit .field / .btn)
+ * contrast: pass — unread badge --on: --surface on --accent; recipient tag --muted
+ */
+/* Fixed disc after new-ui's map counters: 18 px, no padding, grid-centred, never grows.
+   Longer numbers step the type down (data-digits) so the circle keeps its geometry. */
+.unread { display: inline-grid; place-items: center; width: 18px; height: 18px; margin-left: 8px; padding: 0; box-sizing: border-box; border-radius: 50%; background: var(--accent); color: var(--surface); font-size: 10.5px; font-weight: 700; line-height: 1; vertical-align: 2px; }
+.unread[data-digits="2"] { font-size: 9px; letter-spacing: -0.02em; }
+.unread[data-digits="3"] { font-size: 7.5px; letter-spacing: -0.04em; }
+.msg-to { font-size: 12px; color: var(--muted); }
+.conv-with { display: flex; align-items: center; gap: 8px; margin-top: 10px; }
+.conv-with .conv-to { width: auto; min-width: 0; max-width: 100%; height: 32px; margin-top: 0; padding: 0 28px 0 10px; font-size: 13px; }
+
+
+/* Hallmark · component: presence + typing indicator · genre: modern-minimal · theme: project tokens
+ * states: presence on · away (amber half-filled ring) · off (hollow ring + last active); typing: animating · reduced-motion (static, dimmed pulse)
+ * contrast: pass — state text --ink-2/--muted; dot is decorative (state also in words)
+ * pre-emit critique: P4 H4 E5 S5 R5 V4 — iMessage cadence: 3 dots, 1.2 s cycle, 0.15 s stagger, tail circles
+ */
+.presence { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: var(--muted); white-space: nowrap; min-width: 0; }
+.presence-dot { width: 8px; height: 8px; flex: 0 0 auto; border-radius: 50%; border: 1.5px solid var(--faint); background: transparent; }
+.presence.is-on .presence-dot { border-color: var(--online); background: var(--online); box-shadow: 0 0 0 3px var(--online-halo); }
+.presence.is-away .presence-dot { border-color: var(--away); background: linear-gradient(to top, var(--away) 50%, transparent 50%); }
+.presence-name { font-weight: 500; color: var(--ink); }
+.presence.is-on .presence-state, .presence.is-away .presence-state { color: var(--ink-2); }
+.conv-presence { margin-top: 6px; }
+.conv-with .presence { margin-left: 4px; }
+.cl-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; }
+
+.typing-row { align-items: flex-end; }
+.typing-bubble { position: relative; display: inline-flex; align-items: center; gap: 4px; height: 34px; padding: 0 12px; border-radius: 18px; background: var(--bubble); animation: bubble-in 160ms cubic-bezier(0.2, 0, 0, 1); }
+/* The two-circle tail iMessage uses under a typing bubble. */
+.typing-bubble::before, .typing-bubble::after { content: ''; position: absolute; border-radius: 50%; background: var(--bubble); }
+.typing-bubble::before { width: 10px; height: 10px; left: -2px; bottom: -2px; }
+.typing-bubble::after { width: 5px; height: 5px; left: -7px; bottom: -6px; }
+.typing-bubble i { width: 7px; height: 7px; border-radius: 50%; background: var(--bubble-dot); opacity: 0.4; animation: typing-dot 1.2s infinite cubic-bezier(0.4, 0, 0.2, 1); }
+.typing-bubble i:nth-child(2) { animation-delay: 0.15s; }
+.typing-bubble i:nth-child(3) { animation-delay: 0.3s; }
+@keyframes typing-dot { 0%, 60%, 100% { opacity: 0.4; transform: translateY(0); } 30% { opacity: 1; transform: translateY(-2px); } }
+@keyframes bubble-in { from { opacity: 0; transform: scale(0.92); } to { opacity: 1; transform: none; } }
+@include reduced-motion {
+  .typing-bubble { animation: none; }
+  .typing-bubble i { animation: typing-fade 1.6s infinite; transform: none; }
+}
+@keyframes typing-fade { 0%, 100% { opacity: 0.4; } 50% { opacity: 0.85; } }
+
+/* Hallmark · component: page loader · genre: modern-minimal · theme: project tokens
+ * states: hidden (first 300 ms) · loading (track sweeps) · slow (after 8 s: track slows, ink line) · reduced-motion (static track, soft pulse)
+ * contrast: pass — text --ink-2 on --paper; the track is decorative, the words carry the state
+ * pre-emit critique: P4 H4 E5 S4 R5 V4 — one 2 px accent segment on a hairline, no spinner
+ */
+.loader { min-height: 100vh; padding: 48px 16px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 0; opacity: 0; animation: loader-in 240ms var(--loader-ease) 300ms forwards; }
+.loader-mark { display: block; height: 56px; width: auto; }
+.loader-track { position: relative; display: block; width: 168px; height: 2px; margin-top: 28px; background: var(--rule); overflow: hidden; }
+.loader-track > span { position: absolute; inset: 0; width: 40%; background: var(--accent); transform: translateX(-100%); animation: loader-sweep 1.4s var(--loader-ease) infinite; }
+.loader-text { margin-top: 14px; font-size: 13px; color: var(--ink-2); text-align: center; }
+.loader[data-state="slow"] .loader-track > span { animation-duration: 2.4s; }
+.loader[data-state="slow"] .loader-text { color: var(--ink); }
+@keyframes loader-in { to { opacity: 1; } }
+@keyframes loader-sweep { 0% { transform: translateX(-100%); } 100% { transform: translateX(250%); } }
+@keyframes loader-pulse { 50% { opacity: 0.35; } }
+@include reduced-motion {
+  .loader { animation-duration: 1ms; }
+  .loader-track > span { width: 100%; transform: none; animation: loader-pulse 2s linear infinite; }
+}

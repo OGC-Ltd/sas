@@ -1,0 +1,45 @@
+// The share sheet for access links.
+@use 'breakpoints' as *;
+
+/* Hallmark · component: dialog (Share sheet, access links) · genre: modern-minimal · theme: project tokens
+ * states: default · hover · focus · active · disabled · loading (Replacing…) · error (toast) · success (Copied)
+ * contrast: pass — shares the --scrim mask and sheet frame with the New item dialog
+ * pre-emit critique: P4 H5 E4 S5 R5 V4
+ */
+@include above($sheet + 1) { .share-sheet { width: min(600px, calc(100vw - 32px)); } }
+.share-body { gap: 0; padding-top: 4px; padding-bottom: 8px; }
+.share-link { padding: 16px 0 18px; border-bottom: 1px solid var(--rule-soft); min-width: 0; }
+.share-link:last-of-type { border-bottom: 0; }
+.share-link-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 32px; }
+.share-link-title { font-size: 14px; font-weight: 600; }
+.share-link-who { margin-top: 2px; font-size: 13px; color: var(--ink-2); }
+.share-url { display: flex; gap: 8px; margin-top: 12px; min-width: 0; }
+.share-url .link-url { flex: 1 1 auto; text-overflow: ellipsis; color: var(--ink); }
+.share-url .link-url:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.share-copy { flex: 0 0 auto; min-width: 124px; }
+.share-copy[data-state="success"] { background: var(--ok-fg); border-color: var(--ok-fg); color: var(--surface); }
+.share-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 8px; }
+.share-actions .btn { height: 36px; padding: 0 12px; font-size: 13px; text-decoration: none; color: var(--ink); }
+.share-regen { margin-left: auto; color: var(--ink-2); }
+.share-regen:hover { color: var(--ink); }
+.share-reveal { height: 28px; padding: 0 4px; }
+.btn:focus-visible, .btn-link:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.btn:active:not(:disabled), .btn-link:active { transform: translateY(1px); }
+.btn:disabled { opacity: 0.55; cursor: not-allowed; }
+.share-confirm { margin-top: 12px; padding: 12px; background: var(--await-bg); color: var(--await-ink); font-size: 13px; border-radius: var(--radius); }
+.share-confirm-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 10px; }
+.share-confirm-actions .btn { height: 36px; padding: 0 12px; }
+.share-foot { align-items: center; }
+.share-notice { flex: 1 1 auto; min-width: 0; font-size: 13px; color: var(--ink-2); }
+.share-notice:empty { flex-basis: 0; }
+.share-notice.is-ok { color: var(--ok-fg); }
+.share-notice.is-err { color: var(--chg-fg); }
+@include below($sheet) {
+  .share-foot { flex-wrap: wrap; }
+  .share-notice:not(:empty) { flex-basis: 100%; }
+  .share-url { flex-direction: column; }
+  .share-copy { width: 100%; }
+  .share-actions .btn { flex: 1 1 0; }
+  .share-regen { margin-left: 0; width: 100%; }
+  .share-confirm-actions .btn { flex: 1 1 0; }
+}

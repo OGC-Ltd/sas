@@ -8,7 +8,7 @@ Built from [project-manager](https://github.com/OGC-Ltd/project-manager): sign-i
 
 ## Stages
 
-Fixed, in this order (`STAGES` in `server/app.js`). A shipment's progress bar is its place in the list.
+Fixed, in this order (`STAGES` in `server/app.ts`). A shipment's progress bar is its place in the list.
 
 1. Origin Loading & Port Handling
 2. Export Customs Clearance
@@ -44,15 +44,15 @@ Saves reach every open page over server-sent events, with no refresh. Desktop an
 
 ## Shipping lines
 
-The tracker keeps its own list of shipping lines (`shipping_lines`). A new tracker starts with MSC (Mediterranean Shipping Company), Maersk, CMA CGM, Ocean Network Express (ONE), Pacific International Lines (PIL), Emirates Shipping Line (ESL), Shipping Corporation of India (SCI) and Diamond Shipping Services (DSS) (`DEFAULT_LINES` in `server/db.js`). The SAS team adds, renames and removes lines under **By shipping line → Add or edit lines**. A shipment's line is picked from the list; renaming a line renames it on its shipments, and a line can be removed only once it has no shipments. Every line shows as a card, for RAI too, even with no shipments yet.
+The tracker keeps its own list of shipping lines (`shipping_lines`). A new tracker starts with MSC (Mediterranean Shipping Company), Maersk, CMA CGM, Ocean Network Express (ONE), Pacific International Lines (PIL), Emirates Shipping Line (ESL), Shipping Corporation of India (SCI) and Diamond Shipping Services (DSS) (`DEFAULT_LINES` in `server/db.ts`). The SAS team adds, renames and removes lines under **By shipping line → Add or edit lines**. A shipment's line is picked from the list; renaming a line renames it on its shipments, and a line can be removed only once it has no shipments. Every line shows as a card, for RAI too, even with no shipments yet.
 
 In the code a shipment is still an `item`: `site` is the shipping line, `title` the consignment number, `info` the status update.
 
-**Stack:** Node.js 22 (Express, built-in `node:sqlite`), React 18, TanStack Query and Vite. The database is a single SQLite file, so there is no database server to run.
+**Stack:** TypeScript throughout. Node.js 22 (Express, built-in `node:sqlite`) runs the server's `.ts` files directly, with no build step; React 18, TanStack Query and Vite for the web app, styled in SCSS. The database is a single SQLite file, so there is no database server to run.
 
 ## Run it locally
 
-Needs Node.js 22.13 or newer.
+Needs Node.js 22.18 or newer (it runs TypeScript directly).
 
 ```bash
 cd sas
@@ -85,7 +85,7 @@ push ─▶ test ─▶ image (ghcr.io/ogc-ltd/sas:sha-<commit>) ─▶ deploy o
 docker network inspect edge >/dev/null 2>&1 || docker network create edge
 cd ~/sas && docker build -t sas:local src && docker compose up -d --wait   # .env has IMAGE=sas:local
 cp ~/sas/sas.caddy ~/project-manager/sites/ && cd ~/project-manager && docker compose exec -T caddy caddy reload --config /etc/caddy/Caddyfile
-cd ~/sas && docker compose exec sas node server/seed.js     # first install only: prints RAI's link and code
+cd ~/sas && docker compose exec sas node server/seed.ts     # first install only: prints RAI's link and code
 ```
 
 The database and uploads live in the `sas-data` volume, mounted at `/data`. **Back it up, and never delete it on a redeploy.**
@@ -134,7 +134,7 @@ npm run links                          # every client link, with its code and st
 npm run links -- --new "Client name"   # add a link valid for 30 days
 ```
 
-In Docker, run these as `docker compose exec sas node server/links.js`.
+In Docker, run these as `docker compose exec sas node server/links.ts`.
 
 ## API
 
@@ -178,13 +178,16 @@ Report security issues privately to the maintainers, not in a public issue.
 ## Inside the repo
 
 ```
-server/            Express API
-  app.js             routes, sessions, live stream, files
-  db.js              SQLite schema and migrations
-  seed.js            loads the initial project
-  links.js           client links from the command line
-  app.test.js        tests (node:test)
-web/src/           React app: Client, Admin, shared UI; styles.css holds the design tokens
+server/            Express API (TypeScript, run directly by Node)
+  app.ts             routes, sessions, live stream, files
+  db.ts              SQLite schema and migrations
+  rows.ts            the shape of each table's rows
+  seed.ts            loads the initial project
+  links.ts           client links from the command line
+  app.test.ts        tests (node:test)
+shared/api.ts      the API's data types, used by both the server and the web app
+web/src/           React app (TypeScript): Client, Admin, shared UI
+web/src/styles/    SCSS partials; main.scss lists them in order, _tokens.scss holds the design tokens
 Dockerfile         two stages: build the app, then run with production dependencies only
 compose.yaml       the sas container, on the shared edge network
 sas.caddy          site block for project-manager's Caddy: HTTPS, compression, 26 MB limit
@@ -197,8 +200,8 @@ docs/              operations: server, database, keys, costs
 Maintained by [OGC Ltd](https://github.com/OGC-Ltd).
 
 1. Branch from `main`.
-2. Make your change, and add a test to `server/app.test.js` when behaviour changes.
-3. Check that `npm test` and `npm run build` pass. CI runs both on every pull request.
+2. Make your change, and add a test to `server/app.test.ts` when behaviour changes.
+3. Check that `npm run typecheck`, `npm test` and `npm run build` pass. CI runs all three on every pull request.
 4. Open a pull request. Merging to `main` deploys.
 
 ## License

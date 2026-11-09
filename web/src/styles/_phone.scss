@@ -1,0 +1,35 @@
+// The client on a phone, and the link-not-active page.
+
+/* Client on a phone: its own layout, per the "Client · Mobile" board. */
+.m-shell { min-height: 100vh; background: var(--paper); }
+.m-top { position: sticky; top: 0; z-index: 10; height: 56px; display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 0 16px; }
+.m-body { padding: 20px 16px 32px; }
+.m-body.with-bar { padding-bottom: 100px; }
+.m-seg { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 4px; margin-top: 20px; padding: 4px; background: var(--chip-neutral); }
+.m-seg button { height: 40px; border: 0; font-size: 14px; font-weight: 500; background: transparent; color: var(--ink-2); }
+.m-seg button[aria-selected="true"] { background: var(--surface); color: var(--ink); box-shadow: 0 1px 2px rgba(21, 25, 26, 0.08); }
+.m-card { display: block; width: 100%; text-align: left; background: var(--surface); border: 1px solid var(--rule); padding: 14px 16px; }
+.m-card:active { background: var(--surface-2); }
+.clamp { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.site-name { display: inline-flex; align-items: center; justify-content: center; gap: 8px; max-width: 100%; font-weight: 600; }
+.site-logo { width: 28px; height: 28px; flex: 0 0 auto; object-fit: contain; }
+.m-sitecard .site-name { gap: 6px; }
+.m-sitecard .site-logo { width: 22px; height: 22px; }
+.gauge-legend { display: flex; flex-wrap: wrap; gap: 6px 14px; margin: 12px 0 0; padding: 0; list-style: none; font-size: 12px; color: var(--ink-2); }
+.gauge-legend li { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; }
+.m-sitecard { position: relative; flex: 0 0 128px; padding: 14px 10px; display: flex; flex-direction: column; align-items: center; gap: 2px; text-align: center; }
+.m-sites { display: flex; gap: 10px; overflow-x: auto; margin: 0 -16px; padding: 0 16px 4px; }
+.m-row { display: flex; align-items: center; gap: 12px; width: 100%; min-height: 56px; padding: 10px 14px; border: 0; border-bottom: 1px solid var(--rule-soft); background: var(--surface); text-align: left; }
+.m-bar { position: fixed; left: 0; right: 0; bottom: 0; z-index: 5; padding: 12px 16px 16px; background: var(--surface); border-top: 1px solid var(--rule); display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+.m-bar .btn, .m-full { height: 48px; }
+.m-full { width: 100%; }
+.m-shell .field { font-size: 16px; }
+.m-banner { margin-top: 20px; padding: 12px 14px; display: flex; justify-content: space-between; align-items: center; gap: 12px; }
+.m-banner .btn-link { height: 44px; font-weight: 600; color: inherit; }
+
+/* Link not active */
+.inactive { min-height: 100vh; padding: 48px 16px; display: flex; align-items: center; justify-content: center; }
+.inactive main { width: 100%; max-width: 440px; text-align: center; }
+.inactive img { display: block; height: 104px; width: auto; margin: 0 auto; }
+.inactive h1 { margin-top: 36px; font-size: 24px; line-height: 1.25; font-weight: 600; letter-spacing: -0.02em; }
+.inactive p { margin-top: 10px; color: var(--ink-2); font-size: 15px; }

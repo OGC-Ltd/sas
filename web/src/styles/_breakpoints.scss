@@ -1,0 +1,19 @@
+// Screen widths the layout changes at, and mixins for the media queries that use them.
+// A rule "below" a width applies up to and including it; "above" from that width on.
+$phone: 720px;   // phones: one column, tabs swipe
+$sheet: 520px;   // narrow phones: sheets fill the screen
+$tablet: 1023px; // up to here the detail pane slides over the list
+$laptop: 1279px;
+
+@mixin below($width) {
+  @media (max-width: $width) { @content; }
+}
+@mixin above($width) {
+  @media (min-width: $width) { @content; }
+}
+@mixin between($from, $to) {
+  @media (min-width: $from) and (max-width: $to) { @content; }
+}
+@mixin reduced-motion {
+  @media (prefers-reduced-motion: reduce) { @content; }
+}

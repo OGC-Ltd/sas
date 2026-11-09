@@ -1,0 +1,57 @@
+// Design tokens: colours, corners and type, as CSS custom properties.
+
+/* Tokens: SAS Logistics (sas-logistics.co.tz) - signal red on white, deep navy type, DM Sans,
+ * safety orange as the second accent. Layout structure from the project manager design. */
+:root {
+  --ink: #232331;
+  --ink-2: #4C5060;
+  --ink-body: #2E3140;
+  --muted: #6A6F7D;
+  --faint: #8A8F9B;
+  --accent: #D70006;
+  --accent-hover: #A80005;
+  --navy: #232331;
+  --navy-deep: #14161A;
+  --orange: #FF9205;
+  --paper: #F8F9FA;
+  --surface: #FFFFFF;
+  --surface-2: #FAFAFB;
+  --sunk: #F2F3F5;
+  --rule: #E3E5EA;
+  --rule-soft: #EEEFF2;
+  --control: #D3D6DD;
+  --track: #E8E9EE;
+  --progress: #232331;
+  --chip-neutral: #EDEEF1;
+  --selected-row: #FDF1F1;
+  /* Overlay mask and dialog depth: ink at fixed strengths. */
+  --scrim: rgba(20, 22, 26, 0.62);
+  --shadow-deep: rgba(20, 22, 26, 0.28);
+  --shadow-soft: rgba(20, 22, 26, 0.10);
+
+  --await-bg: #FFF1DC; --await-fg: #8A4B00; --await-ink: #6B3B00;
+  --ok-bg: #E4F4EC; --ok-fg: #13744F; --ok-ink: #0F5C3F;
+  --chg-bg: #FDE7E7; --chg-fg: #B00005; --chg-ink: #6E0003; --chg-seg: #D70006;
+
+  --st-complete: #1BAF7A;
+  /* Presence: a live green, and a soft halo behind it. */
+  --online: #1BAF7A;
+  --online-halo: #D6F2E6;
+  --loader-ease: cubic-bezier(0.65, 0, 0.35, 1);
+  --away: #C77A0A;
+  --bubble: #E9E9EB;
+  --bubble-dot: #8E8E93;
+
+  /* Shipment phases: origin (safety orange), on the water (sea blue), port and customs (navy), final exit (green). */
+  --ph-origin: #F08700;
+  --ph-transit: #2563B8;
+  --ph-clearance: #232331;
+  --ph-exit: #13935F;
+
+  /* Corners: slight, two steps. */
+  --radius: 4px;
+  --radius-sm: 2px;
+
+  --sans: 'DM Sans', ui-sans-serif, system-ui, sans-serif;
+  --mono: 'DM Mono', ui-monospace, monospace;
+}

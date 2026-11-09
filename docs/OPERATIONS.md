@@ -194,7 +194,7 @@ The old client links keep working, but they show the IP. Send clients new links.
 - **SQLite**, through Node's built-in `node:sqlite`. There is no separate database server to run, patch or pay for.
 - **File:** `/data/project-manager.db` inside the `project-manager_pm-data` volume, with its `-wal` and `-shm` companions.
 - **Pragmas** (set on every open): `journal_mode = WAL`, `foreign_keys = ON`, `busy_timeout = 5000`.
-- **Schema:** created on start (`CREATE TABLE IF NOT EXISTS`). `migrate()` in `server/db.js` adds columns to existing databases, so deploys need no manual migration step.
+- **Schema:** created on start (`CREATE TABLE IF NOT EXISTS`). `migrate()` in `server/db.ts` adds columns to existing databases, so deploys need no manual migration step.
 
 ### 5.2 Tables
 
@@ -216,7 +216,7 @@ The old client links keep working, but they show the IP. Send clients new links.
 
 ### 5.4 Current contents (14 Oct 2026)
 
-One project with 27 items, loaded from the 10 Oct 2026 multi-site update by `server/seed.js`, plus one client link valid until 13 Nov 2026. Volume size: 276 KB.
+One project with 27 items, loaded from the 10 Oct 2026 multi-site update by `server/seed.ts`, plus one client link valid until 13 Nov 2026. Volume size: 276 KB.
 
 ### 5.5 Backups: not yet configured
 
@@ -280,7 +280,7 @@ All commits are authored by `silaselisha`, with no tool attribution.
 | 5 | **`GITHUB_TOKEN`** | Automatic per-job token | Issued by GitHub per run, expires when the job ends | `image`: push to GHCR (`packages: write`). `deploy`: pull on the server (`packages: read`) | none to manage |
 | 6 | **Operator's GitHub login** | HTTPS credential | Windows Credential Manager on the operator PC (used by `git`) | Pushing to the repository | account `silaselisha` |
 | 7 | **`ADMIN_CODE`** | 6-digit access code (`R-######`) | Server: `/home/admin/project-manager/.env` (mode 600) | Opens the admin view at `/signin` | **Currently set to the built-in default from the source code**, at the operator's request. Anyone with repo access knows it |
-| 8 | **Client link codes** | 6-digit codes, one per link | Database table `links.code` (plain text) | A client needs the link token **and** its code | Listed in the admin view's Links panel, or by `server/links.js` |
+| 8 | **Client link codes** | 6-digit codes, one per link | Database table `links.code` (plain text) | A client needs the link token **and** its code | Listed in the admin view's Links panel, or by `server/links.ts` |
 | 9 | **Client link tokens** | Random tokens in URLs `/c/<token>` | Database table `links.token` | Identify the client link | Revoke, extend or reactivate in the admin view |
 | 10 | **Session cookies** (`pm_sid`) | Random, HttpOnly, Secure, SameSite=Lax | Browsers. The database stores **only a hash** | Keep users signed in until logout | none |
 | 11 | **Let's Encrypt account key and certificates** | ECDSA keys | Docker volume `project-manager_caddy-data` | Caddy's TLS | Issuer `Let's Encrypt YE1`, about 6-day certificates |
@@ -359,14 +359,14 @@ cd ~/project-manager
 | Status | `docker compose ps` |
 | Logs | `docker compose logs -f app` / `docker compose logs -f caddy` |
 | Restart the app after editing `.env` | `docker compose up -d --wait app` |
-| List client links and codes | `docker compose exec -T app node --disable-warning=ExperimentalWarning server/links.js` |
+| List client links and codes | `docker compose exec -T app node --disable-warning=ExperimentalWarning server/links.ts` |
 | Add a client link | the same command with `--new "Client name"` |
 | Roll back to an earlier commit | `IMAGE=ghcr.io/ogc-ltd/project-manager:sha-<commit> docker compose up -d --wait app`. The server must be logged in to GHCR for this, because deploys log out afterwards. Re-running an older workflow run from GitHub is simpler |
 | Redeploy without code changes | GitHub › Actions › CI › Run workflow (on `main`) |
 | Disk / memory | `df -h /` · `free -h` · `docker system df` |
 | Firewall change | Use the failsafe timer pattern in §3.3 |
 
-Note: `server/links.js` ends with a line saying the admin code defaults to the built-in one. On this server the code comes from `.env`.
+Note: `server/links.ts` ends with a line saying the admin code defaults to the built-in one. On this server the code comes from `.env`.
 
 ---
 

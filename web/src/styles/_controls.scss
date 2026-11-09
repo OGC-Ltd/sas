@@ -1,0 +1,39 @@
+// Buttons, fields, chips and bars.
+
+/* Buttons */
+.btn { height: 40px; padding: 0 16px; font-weight: 500; display: inline-flex; align-items: center; justify-content: center; gap: 8px; white-space: nowrap; }
+.btn-p { border: 0; background: var(--accent); color: #FFFFFF; }
+.btn-p:hover:not(:disabled) { filter: brightness(0.9); }
+.btn-dark { border: 0; background: var(--ink); color: #FFFFFF; }
+.btn-dark:hover:not(:disabled) { filter: brightness(1.3); }
+.btn-s { border: 1px solid var(--control); background: var(--surface); }
+.btn-s:hover:not(:disabled) { background: var(--sunk); }
+.btn-link { height: 32px; padding: 0 10px; border: 0; background: none; color: var(--accent); font-weight: 500; text-decoration: underline; text-underline-offset: 3px; flex: 0 0 auto; }
+.icon-btn { width: 44px; height: 44px; border: 0; background: none; display: inline-flex; align-items: center; justify-content: center; }
+
+/* Fields */
+.label { display: block; font-size: 13px; font-weight: 500; }
+.field { display: block; width: 100%; margin-top: 6px; padding: 10px 12px; border: 1px solid var(--control); background: var(--surface); resize: vertical; font-size: 14px; line-height: 1.5; }
+.field[aria-invalid="true"] { border-color: var(--chg-fg); }
+select.field, input.field { height: 40px; padding-top: 0; padding-bottom: 0; }
+.field-err { margin-top: 6px; font-size: 12px; color: var(--chg-fg); }
+
+/* Corners. List rows and tabs stay square: they sit inside a framed surface. */
+.btn, .icon-btn, .field, .card, .sitecard, .list, .detail, .note, .hint-warn, .toast,
+.link-url, .dialog, .access, .filter-pill, .filter-all, .m-seg, .m-seg button, .m-card, .m-banner { border-radius: var(--radius); }
+.sitecard-check, .chip, .count, .bar, .bar > span, .segments span, .stack span, .dot, .avatar, .access-icon { border-radius: var(--radius-sm); }
+
+/* Chips */
+.chip { display: inline-flex; align-items: center; height: 24px; padding: 0 10px; font-size: 12px; font-weight: 500; white-space: nowrap; flex: 0 0 auto; }
+.chip-awaiting { background: var(--await-bg); color: var(--await-fg); }
+.chip-approved { background: var(--ok-bg); color: var(--ok-fg); }
+.chip-changes { background: var(--chg-bg); color: var(--chg-fg); }
+.chip-none { height: auto; padding: 0; font-size: 13px; font-weight: 400; color: var(--muted); }
+.count { font-size: 12px; padding: 0 7px; background: var(--chip-neutral); color: var(--progress); }
+
+/* Bars and gauges */
+.bar { display: block; height: 6px; background: var(--track); overflow: hidden; }
+.bar > span { display: block; height: 100%; background: var(--progress); }
+.ring { position: relative; flex: 0 0 auto; border-radius: 50%; }
+.ring-hole { position: absolute; border-radius: 50%; background: var(--surface); display: flex; flex-direction: column; align-items: center; justify-content: center; line-height: 1.05; text-align: center; }
+.dot { display: inline-block; flex: 0 0 auto; width: 10px; height: 10px; }
