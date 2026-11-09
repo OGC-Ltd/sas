@@ -133,7 +133,7 @@ test('a client signs in with their code alone, or with the full link and its cod
   assert.equal((await b('/auth/login', 'POST', { code: unused })).body.error, 'wrong_code');
   const alone = await b('/auth/login', 'POST', { code: link.code });
   assert.equal(alone.status, 200, JSON.stringify(alone.body));
-  assert.equal(alone.body.link.token, link.token);
+  assert.equal(alone.body.link?.token, link.token);
   assert.equal((await b('/auth/login', 'POST', { code: link.code, token: link.token })).status, 200);
   const r = await b('/p');
   assert.equal(r.body.role, 'client');
