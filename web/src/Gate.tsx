@@ -8,6 +8,25 @@ import type { Session, SignedOutReason } from '../../shared/api';
 const digitsOf = (raw: string) => raw.replace(/^\s*R\s*-?/i, '').replace(/\D/g, '').slice(0, 6);
 const EMAIL = /^[^\s@,;<>]+@[^\s@,;<>]+\.[^\s@,;<>]+$/;
 
+/* This browser remembers the last work email, and a code it is waiting for (until the
+   code's 10 minutes are up), so a refresh or a closed tab goes straight back to
+   "Check your email" instead of asking for the email again. Storage can be off. */
+const LAST_EMAIL = 'sas:signin-email';
+const PENDING = 'sas:signin-pending';
+const CODE_MS = 10 * 60 * 1000;
+const store = {
+  get(key: string) { try { return localStorage.getItem(key); } catch { return null; } },
+  set(key: string, v: string | null) { try { if (v === null) localStorage.removeItem(key); else localStorage.setItem(key, v); } catch { /* storage off */ } }
+};
+function pendingEmail() {
+  try {
+    const p = JSON.parse(store.get(PENDING) || 'null') as { email?: string; until?: number } | null;
+    if (p?.email && typeof p.until === 'number' && p.until > Date.now()) return p.email;
+  } catch { /* unreadable: start over */ }
+  store.set(PENDING, null);
+  return null;
+}
+
 const NOTICES: Record<SignedOutReason, string> = {
   expired: 'This link has expired. Ask SAS Logistics to extend it.',
   revoked: 'This link has been turned off. Ask SAS Logistics for a new one.',
@@ -66,8 +85,8 @@ export function Gate({ token, notice, onEnter }: GateProps) {
 
 // The SAS team: email first, then the 6-digit code from that email.
 function EmailSignIn({ notice, onEnter }: Omit<GateProps, 'token'>) {
-  const [email, setEmail] = useState('');
-  const [sentTo, setSentTo] = useState<string | null>(null);
+  const [email, setEmail] = useState(() => store.get(LAST_EMAIL) || '');
+  const [sentTo, setSentTo] = useState<string | null>(pendingEmail);
   const [digits, setDigits] = useState('');
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
@@ -85,6 +104,8 @@ function EmailSignIn({ notice, onEnter }: Omit<GateProps, 'token'>) {
       const r = await emailSignInStart(value);
       setResent(!!sentTo);
       setSentTo(r.email);
+      store.set(LAST_EMAIL, r.email);
+      store.set(PENDING, JSON.stringify({ email: r.email, until: Date.now() + CODE_MS }));
       setDigits('');
     } catch (x) {
       setErr((x as Error).message);
@@ -98,11 +119,21 @@ function EmailSignIn({ notice, onEnter }: Omit<GateProps, 'token'>) {
     setBusy(true);
     setErr(null);
     try {
-      onEnter(await emailSignInVerify(sentTo!, digits));
+      const session = await emailSignInVerify(sentTo!, digits);
+      store.set(PENDING, null);
+      onEnter(session);
     } catch (x) {
       setBusy(false);
       setErr((x as Error).message);
+      // An expired code (or too many tries) needs a new one: the next try starts there.
+      if ((x as { code?: string }).code === 'code_expired') store.set(PENDING, null);
     }
+  };
+  const differentEmail = () => {
+    store.set(PENDING, null);
+    setSentTo(null);
+    setErr(null);
+    setResent(false);
   };
 
   if (!sentTo) {
@@ -114,7 +145,7 @@ function EmailSignIn({ notice, onEnter }: Omit<GateProps, 'token'>) {
         <form className="gate-form" onSubmit={ask} noValidate>
           <label className="label" htmlFor="gate-email">Work email</label>
           <div className={err ? 'gate-field is-error' : 'gate-field'}>
-            <input id="gate-email" type="email" className="gate-text" autoComplete="email" inputMode="email" value={email}
+            <input id="gate-email" type="email" className="gate-text" name="username" autoComplete="username" inputMode="email" value={email}
               onChange={(e) => { setEmail(e.target.value); setErr(null); }} placeholder="you@company.com" spellCheck={false}
               aria-invalid={!!err} aria-describedby={err ? 'gate-err' : undefined} autoFocus />
           </div>
@@ -133,6 +164,7 @@ function EmailSignIn({ notice, onEnter }: Omit<GateProps, 'token'>) {
       <p className="gate-lede">If <b className="gate-email">{sentTo}</b> is on the SAS team list, a 6-digit code is on its way. It works for 10 minutes.</p>
       {resent && <p className="gate-notice gate-ok" role="status">{Icon.check(14)} New code sent.</p>}
       <form className="gate-form" onSubmit={verify} noValidate>
+        <input type="email" name="username" autoComplete="username" value={sentTo} readOnly hidden />
         <label className="label" htmlFor="gate-otp">Code from the email</label>
         <div className={err ? 'gate-field is-error' : 'gate-field'}>
           <input id="gate-otp" ref={codeRef} type="text" className="gate-otp" inputMode="numeric" autoComplete="one-time-code" value={digits}
@@ -146,7 +178,7 @@ function EmailSignIn({ notice, onEnter }: Omit<GateProps, 'token'>) {
           {busy ? 'Checking…' : 'Sign in'}
         </button>
         <div className="gate-alt">
-          <button type="button" className="gate-link" onClick={() => { setSentTo(null); setErr(null); setResent(false); }}>Use a different email</button>
+          <button type="button" className="gate-link" onClick={differentEmail}>Use a different email</button>
           <button type="button" className="gate-link" onClick={() => ask()} disabled={busy}>Send a new code</button>
         </div>
       </form>
@@ -182,15 +214,19 @@ function CodeSignIn({ token, backup, notice, onEnter }: GateProps & { backup: bo
         : 'SAS Logistics sent it with this link. It opens your shipment tracker.'}</p>
       {notice && !backup && <p className="gate-notice" role="status">{NOTICES[notice]}</p>}
 
+      {/* These codes stay the same, so the form reads as a sign-in a password manager
+          (Google, Microsoft Edge, iCloud) offers to save and fill next time. */}
       <form className="gate-form" onSubmit={submit} noValidate>
+        <input type="text" name="username" autoComplete="username" value={backup ? 'SAS backup code' : 'SAS client access'} readOnly hidden />
         <label className="label" htmlFor="gate-code">{backup ? 'Backup code' : 'Access code'}</label>
         <div className={err ? 'gate-field is-error' : 'gate-field'}>
           <span className="gate-prefix" aria-hidden="true">R-</span>
           <input
             id="gate-code"
+            name="password"
             type={shown ? 'text' : 'password'}
             inputMode="numeric"
-            autoComplete="one-time-code"
+            autoComplete="current-password"
             value={digits}
             onChange={(e) => { setDigits(digitsOf(e.target.value)); setErr(null); }}
             placeholder="000000"
