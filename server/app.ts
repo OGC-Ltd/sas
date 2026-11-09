@@ -46,6 +46,9 @@ const SESSION_MAX_AGE = 400 * 24 * 60 * 60;
 const LOCK_MS = 15 * 60 * 1000;
 const MAX_LINK_FAILS = 5;
 const MAX_IP_FAILS = 10;
+// /client takes a code alone, so it also has one limit for everyone: after 200 wrong
+// codes in 15 minutes it waits, while each client's full /c/<token> link still works.
+const MAX_CODE_ONLY_FAILS = 200;
 // Team sign-in by email: a code lasts 10 minutes and survives 5 wrong tries; one
 // address gets a new code at most every 30 seconds, one network at most 10 per 15 minutes.
 const SIGNIN_CODE_MS = 10 * 60 * 1000;
@@ -418,6 +421,14 @@ export function createApp(db: DatabaseSync, { webDist, filesDir = mkdtempSync(jo
     const seed = [...(process.env.TEAM_EMAILS || '').split(/[,;\s]+/), p.admin_email].map(cleanEmail).filter((e) => EMAIL_RE.test(e));
     for (const e of new Set(seed)) db.prepare("INSERT OR IGNORE INTO team_members (project_id, email, added_by) VALUES (?, ?, 'setup')").run(p.id, e);
   }
+  // The client link a code belongs to. Codes are unique from now on; if two older links
+  // share one, the live one wins, and two live ones need the full link to tell apart.
+  const byCode = (code: string) => {
+    const rows = all<LinkRow>(db, "SELECT * FROM links WHERE role = 'client' AND code = ?", code);
+    const live = rows.filter((l) => linkStatus(l) === 'active');
+    if (live.length > 1) throw new HttpError(409, 'need_link', 'Open the full link SAS Logistics sent you, then enter its code.');
+    return live[0] || rows[0] || null;
+  };
   const onTeam = (email: string) => one<{ project_id: number }>(db, 'SELECT project_id FROM team_members WHERE email = ? ORDER BY project_id LIMIT 1', email);
   // Sign-in codes waiting to be entered, kept in memory: a restart just means asking again.
   const signInCodes = new Map<string, PendingCode>();
@@ -506,7 +517,8 @@ export function createApp(db: DatabaseSync, { webDist, filesDir = mkdtempSync(jo
       const ipKey = `ip:${req.ip}`;
       const token = typeof req.body?.token === 'string' ? req.body.token.slice(0, 64) : '';
       const linkKey = token && `link:${token}`;
-      const until = Math.max(limits.lockedUntil(ipKey), limits.lockedUntil(linkKey));
+      const anyKey = !token && 'code-only';
+      const until = Math.max(limits.lockedUntil(ipKey), limits.lockedUntil(linkKey), limits.lockedUntil(anyKey));
       if (until) {
         const mins = Math.max(1, Math.ceil((until - Date.now()) / 60000));
         throw new HttpError(429, 'too_many_attempts', `Too many wrong codes. Try again in ${mins} minute${mins === 1 ? '' : 's'}.`);
@@ -524,11 +536,15 @@ export function createApp(db: DatabaseSync, { webDist, filesDir = mkdtempSync(jo
         startSession(res, { role: 'admin', projectId: project.id });
         return res.json({ role: 'admin', email: null, link: null });
       }
-      if (!token) {
+      // At /client the code finds its link; at /c/<token> it must match that link.
+      const link = token
+        ? one<LinkRow>(db, "SELECT * FROM links WHERE token = ? AND role = 'client'", token)
+        : byCode(code);
+      if (!token && !link) {
         limits.fail(ipKey, MAX_IP_FAILS);
-        throw new HttpError(401, 'need_link', 'That code didn’t work. RAI: open the link SAS Logistics sent you, then enter its code.');
+        limits.fail(anyKey, MAX_CODE_ONLY_FAILS);
+        throw new HttpError(401, 'wrong_code', 'That code didn’t work. Check it, or ask SAS Logistics for your current code.');
       }
-      const link = one<LinkRow>(db, "SELECT * FROM links WHERE token = ? AND role = 'client'", token);
       if (!link) {
         limits.fail(ipKey, MAX_IP_FAILS);
         throw new HttpError(404, 'link_inactive', 'This link isn’t recognised. Ask SAS Logistics for your current link.');
@@ -1378,7 +1394,7 @@ export function createApp(db: DatabaseSync, { webDist, filesDir = mkdtempSync(jo
   // A new code signs the client out; they sign in again with the new one.
   api.post('/links/:id/code', only('admin'), handle((req) => {
     const l = findLink(req);
-    db.prepare('UPDATE links SET code = ? WHERE id = ?').run(newCode(), l.id);
+    db.prepare('UPDATE links SET code = ? WHERE id = ?').run(newCode(db), l.id);
     endLinkSessions(l.id);
     closeLinkStreams(l.id);
     log(req, 'Gave client a new code', l.label);
@@ -1398,7 +1414,7 @@ export function createApp(db: DatabaseSync, { webDist, filesDir = mkdtempSync(jo
       const bad = to.filter((e) => e.length > 254 || !EMAIL_RE.test(e));
       if (bad.length) throw new HttpError(400, 'invalid', `Check ${bad.join(', ')}.`);
       const base = (process.env.BASE_URL || `${req.protocol}://${req.get('host')}`).replace(/\/$/, '');
-      const msg = accessEmail({ label: l.label, code: `R-${l.code}`, expiresAt: l.expires_at ?? '' }, `${base}/c/${l.token}`);
+      const msg = accessEmail({ label: l.label, code: `R-${l.code}`, expiresAt: l.expires_at ?? '' }, `${base}/client`);
       try {
         await sendMail({ to, ...msg });
       } catch (e) {

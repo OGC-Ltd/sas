@@ -125,10 +125,15 @@ test('nothing opens without a session', async () => {
   assert.deepEqual((await b('/auth/session')).body, { role: null, ended: null });
 });
 
-test('a client needs the link and its code', async () => {
+test('a client signs in with their code alone, or with the full link and its code', async () => {
   const b = browser();
-  assert.equal((await b('/auth/login', 'POST', { code: link.code })).body.error, 'need_link');
   assert.equal((await b('/auth/login', 'POST', { code: 'R-000000', token: link.token })).body.error, 'wrong_code');
+  // At /client the code finds its link; a code no link has is just wrong.
+  const unused = link.code === 'R-000001' ? 'R-000002' : 'R-000001';
+  assert.equal((await b('/auth/login', 'POST', { code: unused })).body.error, 'wrong_code');
+  const alone = await b('/auth/login', 'POST', { code: link.code });
+  assert.equal(alone.status, 200, JSON.stringify(alone.body));
+  assert.equal(alone.body.link.token, link.token);
   assert.equal((await b('/auth/login', 'POST', { code: link.code, token: link.token })).status, 200);
   const r = await b('/p');
   assert.equal(r.body.role, 'client');
@@ -661,7 +666,7 @@ test('the team emails a client their link and code through Mailtrap', async () =
     const m = sent[0].body;
     assert.equal(sent[0].auth, 'Bearer test-token');
     assert.deepEqual(m.to, [{ email: 'ops@rai.co.tz' }, { email: 'finance@rai.co.tz' }]);
-    assert.ok(m.text.includes(`https://sas.example.com/c/${link.token}`));
+    assert.ok(m.text.includes('https://sas.example.com/client'));
     assert.ok(m.text.includes(`Access code: ${link.code}`));
 
     // A client cannot send, and a revoked link is not shared.

@@ -85,7 +85,8 @@ export function ClientLinks({ links, mail, act, onClose }: ClientLinksProps) {
     .filter((l) => active.test(l, presence(l)))
     .sort((a, b) => Number(b.id === fresh) - Number(a.id === fresh) || ORDER[a.status] - ORDER[b.status] || a.label.localeCompare(b.label));
 
-  const urlOf = (l: ClientLink) => `${window.location.origin}/c/${l.token}`;
+  // Clients sign in at /client with their code alone; the code says whose link it is.
+  const clientUrl = `${window.location.origin}/client`;
   const run = (req: ActionRequest, ok: string | ((snap: Snapshot) => string), after?: (snap: Snapshot) => void) => {
     setNotice(null);
     act.mutate(req, {
@@ -95,7 +96,7 @@ export function ClientLinks({ links, mail, act, onClose }: ClientLinksProps) {
   };
   const copy = async (l: ClientLink, what: 'link' | 'code') => {
     try {
-      await navigator.clipboard.writeText(what === 'link' ? urlOf(l) : l.code);
+      await navigator.clipboard.writeText(what === 'link' ? clientUrl : l.code);
       setCopied(`${l.id}:${what}`);
       setNotice(null);
     } catch {
@@ -105,7 +106,7 @@ export function ClientLinks({ links, mail, act, onClose }: ClientLinksProps) {
   // Share: the whole message (link and code) goes on the clipboard, then the email sheet opens.
   const share = async (l: ClientLink) => {
     let ok = true;
-    try { await navigator.clipboard.writeText(accessMessage(l, urlOf(l)).body); } catch { ok = false; }
+    try { await navigator.clipboard.writeText(accessMessage(l, clientUrl).body); } catch { ok = false; }
     setNotice(null);
     setSharing({ link: l, copied: ok });
   };
@@ -240,7 +241,7 @@ export function ClientLinks({ links, mail, act, onClose }: ClientLinksProps) {
                         {!off && (
                           <div className="cl-creds">
                             <div className="cl-cred cl-cred-link">
-                              <input className="link-url" readOnly aria-label={`${l.label} link`} value={urlOf(l)} onFocus={(e) => e.target.select()} />
+                              <input className="link-url" readOnly aria-label={`${l.label} link`} value={clientUrl} onFocus={(e) => e.target.select()} />
                               <button type="button" className="btn btn-s" data-state={done('link') ? 'success' : undefined} onClick={() => copy(l, 'link')}>
                                 {done('link') ? Icon.check(16) : Icon.copy(16)}{done('link') ? 'Copied' : 'Copy link'}
                               </button>
@@ -314,7 +315,7 @@ export function ClientLinks({ links, mail, act, onClose }: ClientLinksProps) {
           <button type="button" className="btn btn-s" onClick={() => ref.current?.close()}>Done</button>
         </footer>
       </div>
-      {sharing && <ShareByEmail link={sharing.link} url={urlOf(sharing.link)} copied={sharing.copied} canSend={mail} onClose={() => setSharing(null)} />}
+      {sharing && <ShareByEmail link={sharing.link} url={clientUrl} copied={sharing.copied} canSend={mail} onClose={() => setSharing(null)} />}
     </dialog>
   );
 }

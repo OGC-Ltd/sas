@@ -324,7 +324,7 @@ function migrate(db: DatabaseSync) {
 
   const old = db.prepare("SELECT id FROM links WHERE role = 'client' AND code IS NULL").all() as { id: number }[];
   const fill = db.prepare("UPDATE links SET code = ?, expires_at = ?, label = CASE WHEN label = '' THEN 'Client' ELSE label END WHERE id = ?");
-  for (const l of old) fill.run(newCode(), new Date(Date.now() + DEFAULT_DAYS * DAY).toISOString(), l.id);
+  for (const l of old) fill.run(newCode(db), new Date(Date.now() + DEFAULT_DAYS * DAY).toISOString(), l.id);
 }
 
 // Rows of the old comment model, read once by the move below.
@@ -469,10 +469,15 @@ export function newToken(): string {
   return t;
 }
 
-// Never hands out the admin code's digits as a client code.
-export function newCode(avoid = adminDigits()): string {
+// A client signs in at /client with their code alone, so the code is what finds their
+// link: a new one is never the backup code's digits nor another link's current code.
+export function newCode(db?: DatabaseSync): string {
+  const taken = new Set([adminDigits()]);
+  if (db) {
+    for (const r of db.prepare("SELECT code FROM links WHERE code IS NOT NULL UNION SELECT admin_code FROM projects WHERE admin_code IS NOT NULL").all() as { code: string }[]) taken.add(r.code);
+  }
   let c: string;
-  do c = String(randomInt(0, 1000000)).padStart(6, '0'); while (c === avoid);
+  do c = String(randomInt(0, 1000000)).padStart(6, '0'); while (taken.has(c));
   return c;
 }
 
@@ -484,7 +489,7 @@ export function adminDigits(): string {
 
 export function createClientLink(db: DatabaseSync, projectId: number | bigint, { label = 'Client', days = DEFAULT_DAYS } = {}) {
   const token = newToken();
-  const code = newCode();
+  const code = newCode(db);
   const expiresAt = new Date(Date.now() + days * DAY).toISOString();
   const { lastInsertRowid } = db
     .prepare("INSERT INTO links (project_id, role, token, label, code, expires_at) VALUES (?, 'client', ?, ?, ?, ?)")

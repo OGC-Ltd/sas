@@ -9,9 +9,17 @@ import Admin from './Admin';
 import './styles/main.scss';
 import type { Session } from '../../shared/api';
 
-// /c/<token> is a client's link; it opens nothing until its code is entered.
-// /signin is the sign-in page, where the admin code works. Signed-in views live at /.
+// /client is where clients sign in: their code alone says whose link it is.
+// /c/<token> is a client's full link (older shares); it asks for that link's code.
+// /signin is the team's sign-in page. Signed-in views live at /.
 const SIGNIN = '/signin';
+const CLIENT = '/client';
+// A browser a client signed in on goes back to /client when signed out, not the team page.
+const WAS_CLIENT = 'sas:was-client';
+const remember = (client: boolean) => {
+  try { if (client) localStorage.setItem(WAS_CLIENT, '1'); else localStorage.removeItem(WAS_CLIENT); } catch { /* storage off */ }
+};
+const wasClient = () => { try { return localStorage.getItem(WAS_CLIENT) === '1'; } catch { return false; } };
 const go = (path: string) => { if (window.location.pathname !== path) window.history.replaceState(null, '', path); };
 function linkToken(pathname: string) {
   const m = /^\/c\/([A-Za-z0-9]{8,64})\/?$/.exec(pathname);
@@ -30,7 +38,7 @@ function App() {
   const qc = useQueryClient();
   const [token] = useState(() => {
     const t = linkToken(window.location.pathname);
-    if (!t && ![SIGNIN, '/'].includes(window.location.pathname)) go('/');
+    if (!t && ![SIGNIN, CLIENT, '/'].includes(window.location.pathname)) go('/');
     return t;
   });
   const session = useSession();
@@ -41,9 +49,12 @@ function App() {
   // Signed in for a different client link than the one opened: ask for this link's code.
   const otherLink = token && s.role === 'client' && s.link?.token !== token;
   if (!s.role || otherLink) {
-    if (!token) go(SIGNIN);
-    return <Gate token={token} notice={s.role ? null : s.ended} onEnter={(next: Session) => qc.setQueryData<Session>(sessionKey, next)} />;
+    const client = !token && (window.location.pathname === CLIENT || (window.location.pathname !== SIGNIN && wasClient()));
+    if (!token) go(client ? CLIENT : SIGNIN);
+    return <Gate key={client ? 'client' : 'team'} token={token} client={client} notice={s.role ? null : s.ended}
+      onEnter={(next: Session) => qc.setQueryData<Session>(sessionKey, next)} />;
   }
+  remember(s.role === 'client');
   if (!token || s.role === 'admin') go('/');
   return <Review />;
 }

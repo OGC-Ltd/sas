@@ -44,13 +44,20 @@ const NOTICES: Record<SignedOutReason, string> = {
 interface GateProps {
   // The client link this page was opened from, or null on the plain sign-in page.
   token: string | null;
+  // /client: a client signing in with their code alone.
+  client?: boolean;
   // Why this browser is signed out, if it was signed in before.
   notice?: SignedOutReason | null;
   onEnter: (session: Session) => void;
 }
 
-export function Gate({ token, notice, onEnter }: GateProps) {
-  const [mode, setMode] = useState<'link' | 'email' | 'backup'>(token ? 'link' : 'email');
+export function Gate({ token, client, notice, onEnter }: GateProps) {
+  const [mode, setModeState] = useState<'link' | 'email' | 'backup'>(token || client ? 'link' : 'email');
+  // The address follows the page: /client for a client's code, /signin for the team.
+  const setMode = (m: 'link' | 'email' | 'backup') => {
+    if (!token) window.history.replaceState(null, '', m === 'link' ? '/client' : '/signin');
+    setModeState(m);
+  };
   return (
     <div className="gate">
       <main className="gate-card" aria-labelledby="gate-title">
@@ -68,9 +75,14 @@ export function Gate({ token, notice, onEnter }: GateProps) {
 
         <footer className="gate-card-foot">
           <span className="gate-lock" aria-hidden="true">{Icon.lock(14)}</span>
-          {mode === 'link' ? <p>No code? Ask SAS Logistics for one.</p> : (
+          {mode === 'link' ? (
             <p>
-              RAI: open the link SAS Logistics sent you.{' '}
+              No code? Ask SAS Logistics for one.
+              {!token && <>{' '}<button type="button" className="gate-link" onClick={() => setMode('email')}>SAS team sign-in</button></>}
+            </p>
+          ) : (
+            <p>
+              <button type="button" className="gate-link" onClick={() => setMode('link')}>RAI: enter your access code</button>{' · '}
               {mode === 'email'
                 ? <button type="button" className="gate-link" onClick={() => setMode('backup')}>Use the backup code</button>
                 : <button type="button" className="gate-link" onClick={() => setMode('email')}>Sign in with email</button>}
@@ -211,7 +223,7 @@ function CodeSignIn({ token, backup, notice, onEnter }: GateProps & { backup: bo
       <h1 id="gate-title">{backup ? 'Backup code' : 'Enter your access code'}</h1>
       <p className="gate-lede">{backup
         ? 'For when email sign-in is unavailable. Whoever runs the server has it.'
-        : 'SAS Logistics sent it with this link. It opens your shipment tracker.'}</p>
+        : 'SAS Logistics sent it to you. It opens your shipment tracker.'}</p>
       {notice && !backup && <p className="gate-notice" role="status">{NOTICES[notice]}</p>}
 
       {/* These codes stay the same, so the form reads as a sign-in a password manager

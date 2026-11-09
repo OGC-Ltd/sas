@@ -54,6 +54,6 @@ const link = tx(db, () => {
 });
 
 console.log(process.argv.includes('--sample') ? `Seeded ${SAMPLES.length} demo shipments.\n` : 'Created an empty tracker.\n');
-console.log(`RAI link: ${base}/c/${link.token}`);
+console.log(`RAI link: ${base}/client  (full link ${base}/c/${link.token})`);
 console.log(`RAI code: ${link.code} (expires ${link.expiresAt.slice(0, 10)})`);
 console.log(`\nSAS team: open ${base}/signin and enter the admin code (ADMIN_CODE, default R-200288).`);
