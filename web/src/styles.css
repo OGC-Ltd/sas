@@ -1545,8 +1545,8 @@ li.tl-now .tl-dot { background: var(--accent); border-color: var(--accent); colo
 /* Team code reset: the lead line, then the new code once it is emailed. */
 /* Team sheet: add a colleague, then the list; removing asks once, in the row. */
 .team-add-row { display: flex; gap: 8px; margin-top: 6px; }
-.team-add-row .field { flex: 1 1 auto; min-width: 0; }
-.team-add-row .btn { flex: 0 0 auto; }
+.team-add-row .field { flex: 1 1 auto; min-width: 0; margin-top: 0; }
+.team-add-row .btn { flex: 0 0 auto; height: auto; min-height: 40px; }
 .team-add .field-err, .team-add .small, .team-note { margin-top: 6px; }
 .team-note { display: flex; align-items: flex-start; gap: 6px; font-size: 13px; color: var(--ok-fg); overflow-wrap: anywhere; }
 .team-list { list-style: none; margin: 6px 0 0; padding: 0; border: 1px solid var(--rule); border-radius: var(--radius); }
