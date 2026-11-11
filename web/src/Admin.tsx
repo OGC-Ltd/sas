@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { useAction, useUpload, useSession, MAX_FILE } from './api';
 import type { ChangeEvent, ChangeEventHandler, FormEvent, MouseEvent } from 'react';
 import type { Action, UploadFailure, UploadProgress } from './api';
-import type { DeletedItem, FileInfo, Item, Snapshot } from '../../shared/api';
+import type { ChargeKind, DeletedItem, DocKind, FileInfo, Item, Snapshot } from '../../shared/api';
 import type { PhaseKey } from './model';
 import type { Toast } from './ui';
 import { ActivityList, whoLabel } from './Activity';
@@ -11,8 +11,10 @@ import { Team } from './Team';
 import { ShippingLines } from './ShippingLines';
 import { ChatDock } from './Chat';
 import { useOpenShipment } from './Notifications';
-import { plural, lineStats, dateLong, dateTimeLong, PHASES, phaseOf, isOverdue, moneyList, chargeTotals, stepLabel } from './model';
-import { Header, Footer, Overview, FileList, FilePicker, FileViewer, PendingFiles, fileSize, SiteFilterPill, ShipmentRow, Icon, useSiteFilter, useCollapsed, GroupHead, FoldAll, useToast, PhaseTag, StageTimeline, Empty, useStageFilter } from './ui';
+import { plural, lineStats, dateLong, dateTimeLong, PHASES, phaseOf, isOverdue, moneyList, money, chargeTotals, stepLabel, dayShort, CHARGE_KINDS, DOC_KINDS, docKindOf } from './model';
+import { Header, Footer, Overview, FileList, FilePicker, FileViewer, PendingFiles, fileSize, SiteFilterPill, ShipmentRow, Icon, useSiteFilter, useCollapsed, GroupHead, FoldAll, useToast, PhaseTag, StageTimeline, Empty, useStageFilter, useCostFilter } from './ui';
+import { ImportSheet } from './ImportSheet';
+import { darToday, fees } from '../../shared/fees';
 
 // The SAS team's view: every shipment, grouped by shipping line, editable in place.
 // A phase tab: every shipment, one phase, or the overdue ones.
@@ -23,6 +25,8 @@ export default function Admin({ data }: { data: Snapshot }) {
   const [now, setNow] = useState(Date.now());
   const [tab, setTab] = useState<Tab>('all');
   const stageF = useStageFilter(() => setTab('all'));
+  const costF = useCostFilter();
+  const [importing, setImporting] = useState(false);
   const stages = data.stages;
   const filter = useSiteFilter(data.sites);
   const collapsed = useCollapsed(data.sites);
@@ -44,7 +48,7 @@ export default function Admin({ data }: { data: Snapshot }) {
   const items = data.items;
   const inTab = (i: Item) => tab === 'all' || (tab === 'overdue' ? isOverdue(stages, i) : phaseOf(stages, i).key === tab);
   const tabs: [Tab, string][] = [['all', 'All shipments'], ...PHASES.map((p): [Tab, string] => [p.key, p.label]), ['overdue', 'Overdue']];
-  const visible = (i: Item) => stageF.match(i) && inTab(i) && filter.match(i.site);
+  const visible = (i: Item) => stageF.match(i) && costF.match(i) && inTab(i) && filter.match(i.site);
   const groups = lineStats(items, data.sites)
     .map((g) => ({ ...g, shown: g.items.filter(visible) }))
     .filter((g) => g.shown.length > 0);
@@ -78,6 +82,7 @@ export default function Admin({ data }: { data: Snapshot }) {
           <div className="hero-actions">
             <button className="btn btn-s" onClick={() => setShare(true)} aria-haspopup="dialog" style={{ padding: '0 14px' }}>{Icon.link()}Client access</button>
             <button className="btn btn-s" onClick={() => setTeamOpen(true)} aria-haspopup="dialog" style={{ padding: '0 14px' }}>{Icon.lock(14)}Team</button>
+            <button className="btn btn-s" onClick={() => setImporting(true)} aria-haspopup="dialog" style={{ padding: '0 14px' }}>{Icon.attach(14)}Upload Excel</button>
             <button className="btn btn-p" onClick={() => setAdding(true)} style={{ padding: '0 14px' }}>{Icon.plus()}New shipment</button>
           </div>
         </section>
@@ -86,7 +91,8 @@ export default function Admin({ data }: { data: Snapshot }) {
         {teamOpen && <Team team={data.team || []} activity={data.activity || []} canSend={!!data.mail} act={act} onClose={() => setTeamOpen(false)} />}
         {share && <ClientLinks links={data.links || []} mail={!!data.mail} act={act} onClose={() => setShare(false)} />}
 
-        <Overview items={items} stages={stages} sites={data.sites} filter={filter} stageFilter={stageF} onManageLines={() => setManaging(true)} />
+        <Overview items={items} stages={stages} sites={data.sites} filter={filter} stageFilter={stageF} costFilter={costF} onManageLines={() => setManaging(true)} />
+        {importing && <ImportSheet stages={stages} act={act} toast={toast} onClose={() => setImporting(false)} />}
 
         {data.deletedItems?.some((it) => Date.parse(it.undoUntil) > now) && (
           <section className="deleted-items" aria-label="Deleted shipments">
@@ -114,6 +120,11 @@ export default function Admin({ data }: { data: Snapshot }) {
             ))}
           </div>
           <div className="tabbar-tools">
+            {costF.label && (
+              <button type="button" className="filter-pill btn-s" onClick={costF.clear} aria-label={`Showing ${costF.label} only. Show every shipment`}>
+                <span className="filter-pill-label">{costF.label} only</span>{Icon.close(14)}
+              </button>
+            )}
             <FoldAll sites={groups.map((g) => g.site)} collapsed={collapsed} />
             <SiteFilterPill filter={filter} />
           </div>
@@ -139,7 +150,7 @@ export default function Admin({ data }: { data: Snapshot }) {
             })}
             {groups.length === 0 && (
               <Empty title={items.length ? 'No shipments in this view' : 'No shipments yet'}>
-                {items.length ? 'Try another phase or shipping line.' : 'Add the first one with New shipment.'}
+                {items.length ? (costF.label ? `No shipment here has ${costF.label.toLowerCase()}. Pick the tile again to show them all.` : 'Try another phase or shipping line.') : 'Add the first one with New shipment, or Upload Excel.'}
               </Empty>
             )}
           </section>
@@ -162,6 +173,7 @@ interface FormCharge {
   name: string;
   amount: string;
   currency: string;
+  kind: ChargeKind;
 }
 interface ShipmentForm {
   site: string;
@@ -172,22 +184,66 @@ interface ShipmentForm {
   finishDate: string;
   eta: string;
   charges: FormCharge[];
+  // Port Exit: the truck's plate, the container number and its tag.
+  exitPlate: string;
+  exitContainer: string;
+  exitTag: string;
+  // One row per stage reached: the day it entered and the free days it allows, as typed.
+  stageLog: FormStage[];
+  demurrageAmount: string;
+  demurrageCurrency: string;
+  storageAmount: string;
+  storageCurrency: string;
 }
-type TextField = Exclude<keyof ShipmentForm, 'charges'>;
-type Problems = Partial<Record<'title' | 'site' | 'finishDate' | 'eta' | 'charges', string>>;
+interface FormStage {
+  stage: string;
+  enteredOn: string;
+  freeDays: string;
+}
+type TextField = Exclude<keyof ShipmentForm, 'charges' | 'stageLog'>;
+type Problems = Partial<Record<'title' | 'site' | 'finishDate' | 'eta' | 'exitContainer' | 'free' | 'rates' | ChargeKind, string>>;
 
-const blankCharge = (currencies: string[]): FormCharge => ({ name: '', amount: '', currency: currencies[0] });
+const blankCharge = (currencies: string[], kind: ChargeKind): FormCharge => ({ name: '', amount: '', currency: currencies[0], kind });
+const blankShipment = (data: Snapshot): ShipmentForm => ({
+  site: data.sites[0] || '', title: '', info: '', stage: data.stages[0], startDate: '', finishDate: '', eta: '', charges: [],
+  exitPlate: '', exitContainer: '', exitTag: '',
+  stageLog: [{ stage: data.stages[0], enteredOn: darToday(), freeDays: '' }],
+  demurrageAmount: '', demurrageCurrency: data.currencies[1] || data.currencies[0], storageAmount: '', storageCurrency: data.currencies[0]
+});
 const fromItem = (it: Item): ShipmentForm => ({
   site: it.site, title: it.title, info: it.info, stage: it.stage,
   startDate: it.startDate || '', finishDate: it.finishDate || '', eta: it.eta || '',
-  charges: it.charges.map((c) => ({ ...c, amount: String(c.amount) }))
+  charges: it.charges.map((c) => ({ ...c, amount: String(c.amount) })),
+  exitPlate: it.exitPlate || '', exitContainer: it.exitContainer || '', exitTag: it.exitTag || '',
+  stageLog: it.stageLog.map((e) => ({ stage: e.stage, enteredOn: e.enteredOn || '', freeDays: e.freeDays === null ? '' : String(e.freeDays) })),
+  demurrageAmount: it.demurrageRate ? String(it.demurrageRate.amount) : '', demurrageCurrency: it.demurrageRate?.currency || 'USD',
+  storageAmount: it.storageRate ? String(it.storageRate.amount) : '', storageCurrency: it.storageRate?.currency || 'TZS'
 });
+// A new stage picked: the stages up to it, keeping what was typed; the one just reached
+// starts today.
+const withStage = (f: ShipmentForm, stage: string, stages: string[]): ShipmentForm => {
+  const to = stages.indexOf(stage);
+  const had = new Map(f.stageLog.map((e) => [e.stage, e]));
+  const reached = f.stageLog.length - 1;
+  return {
+    ...f, stage,
+    stageLog: stages.slice(0, to + 1).map((s, i) => had.get(s) ?? { stage: s, enteredOn: i === to && i > reached ? darToday() : '', freeDays: '' })
+  };
+};
+const amountOf = (v: string) => Number(v.replace(/,/g, '').trim());
+const rateBody = (amount: string, currency: string) => (amount.trim() ? { amount: amountOf(amount), currency } : null);
+// A container number as the server keeps it: capitals, no spaces or dashes.
+const containerOf = (v: string) => v.toUpperCase().replace(/[\s-]/g, '');
 // What the server gets: blank charge rows are dropped, amounts become numbers.
-const toBody = (f: ShipmentForm) => ({
+const toBody = ({ demurrageAmount, demurrageCurrency, storageAmount, storageCurrency, ...f }: ShipmentForm) => ({
   ...f,
   site: f.site.trim(), title: f.title.trim(),
+  stageLog: f.stageLog.map((e) => ({ stage: e.stage, enteredOn: e.enteredOn || null, freeDays: e.freeDays.trim() === '' ? null : Number(e.freeDays) })),
+  demurrageRate: rateBody(demurrageAmount, demurrageCurrency),
+  storageRate: rateBody(storageAmount, storageCurrency),
   charges: f.charges.filter((c) => c.name.trim() || String(c.amount).trim())
-    .map((c) => ({ name: c.name.trim(), amount: Number(String(c.amount).replace(/,/g, '')), currency: c.currency }))
+    .map((c) => ({ name: c.name.trim(), amount: Number(String(c.amount).replace(/,/g, '')), currency: c.currency, kind: c.kind })),
+  exitPlate: f.exitPlate.trim().toUpperCase().replace(/\s+/g, ' '), exitContainer: containerOf(f.exitContainer.trim()), exitTag: f.exitTag.trim()
 });
 function problems(f: ShipmentForm) {
   const out: Problems = {};
@@ -195,9 +251,20 @@ function problems(f: ShipmentForm) {
   if (!f.site.trim()) out.site = 'Pick the shipping line. Add it under By shipping line if it is missing.';
   if (f.startDate && f.finishDate && f.finishDate < f.startDate) out.finishDate = 'The finish date is before the start date.';
   if (f.startDate && f.eta && f.eta < f.startDate) out.eta = 'The ETA is before the start date.';
-  const bad = f.charges.find((c) => (c.name.trim() || String(c.amount).trim())
-    && (!c.name.trim() || !Number.isFinite(Number(String(c.amount).replace(/,/g, ''))) || String(c.amount).trim() === ''));
-  if (bad) out.charges = 'Each charge needs a name and an amount.';
+  for (const { kind } of CHARGE_KINDS) {
+    const bad = f.charges.find((c) => c.kind === kind && (c.name.trim() || String(c.amount).trim())
+      && (!c.name.trim() || !Number.isFinite(Number(String(c.amount).replace(/,/g, ''))) || String(c.amount).trim() === ''));
+    if (bad) out[kind] = 'Each charge needs a name and an amount.';
+  }
+  const badDays = f.stageLog.find((e) => e.freeDays.trim() !== '' && !/^\d{1,3}$/.test(e.freeDays.trim()));
+  if (badDays) out.free = `Free days at ${badDays.stage} must be a whole number of days.`;
+  const late = f.stageLog.find((e) => e.enteredOn && e.enteredOn > darToday());
+  if (late) out.free = `${late.stage} cannot start after today.`;
+  for (const [what, v] of [['demurrage', f.demurrageAmount], ['storage', f.storageAmount]]) {
+    if (v.trim() && !(Number.isFinite(amountOf(v)) && amountOf(v) >= 0)) out.rates = `Enter the ${what} rate a day as a number.`;
+  }
+  const box = containerOf(f.exitContainer.trim());
+  if (box && !/^[A-Z]{4}\d{7}$/.test(box)) out.exitContainer = 'A container number is 4 letters and 7 digits, like MSKU1234567.';
   return out;
 }
 
@@ -232,6 +299,7 @@ function ShipmentFields({ f, set, data, tried, idp, reached = -1 }: ShipmentFiel
   const err: Problems = tried ? problems(f) : {};
   const field = (k: TextField) => (e: ChangeEvent<HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement>) => set({ ...f, [k]: e.target.value });
   const setCharge = (i: number, k: keyof FormCharge) => (e: ChangeEvent<HTMLInputElement | HTMLSelectElement>) => set({ ...f, charges: f.charges.map((c, j) => (j === i ? { ...c, [k]: e.target.value } : c)) });
+  const atExit = f.stage === data.stages[data.stages.length - 1];
   return (
     <>
       <div className="sheet-pair pair-stack-sm">
@@ -257,14 +325,14 @@ function ShipmentFields({ f, set, data, tried, idp, reached = -1 }: ShipmentFiel
           {reached > 0 && f.stage !== data.stages[0] && (confirmReset ? (
             <span className="reset-confirm small">
               Restart at stage 1?
-              <button type="button" className="btn-link" onClick={() => { setConfirmReset(false); set({ ...f, stage: data.stages[0] }); }}>Yes, reset</button>
+              <button type="button" className="btn-link" onClick={() => { setConfirmReset(false); set(withStage(f, data.stages[0], data.stages)); }}>Yes, reset</button>
               <button type="button" className="btn-link" onClick={() => setConfirmReset(false)}>No</button>
             </span>
           ) : (
             <button type="button" className="btn-link" onClick={() => setConfirmReset(true)}>Reset to stage 1</button>
           ))}
         </div>
-        <select id={`${idp}-stage`} className="field" value={f.stage} onChange={field('stage')}>
+        <select id={`${idp}-stage`} className="field" value={f.stage} onChange={(e) => set(withStage(f, e.target.value, data.stages))}>
           {data.stages.map((s, i) => (
             <option key={s} value={s} disabled={i > reached + 1}>{i + 1}. {s}{i > reached + 1 ? ' · locked' : ''}</option>
           ))}
@@ -300,25 +368,118 @@ function ShipmentFields({ f, set, data, tried, idp, reached = -1 }: ShipmentFiel
         {err.eta && <p role="alert" className="field-err">{err.eta}</p>}
       </div>
 
-      <fieldset className="charges-edit">
-        <legend className="label">Taxes and charges due <span className="label-opt">For information · nothing is paid here</span></legend>
-        {f.charges.map((c, i) => (
-          <div key={i} className="charge-row">
-            <input className="field" aria-label={`Charge ${i + 1} name`} placeholder="e.g. Import duty" value={c.name} onChange={setCharge(i, 'name')} />
-            <input className="field num" aria-label={`Charge ${i + 1} amount`} inputMode="decimal" placeholder="0" value={c.amount} onChange={setCharge(i, 'amount')} />
-            <select className="field" aria-label={`Charge ${i + 1} currency`} value={c.currency} onChange={setCharge(i, 'currency')}>
-              {data.currencies.map((cur) => <option key={cur}>{cur}</option>)}
-            </select>
-            <button type="button" className="file-act" onClick={() => set({ ...f, charges: f.charges.filter((_, j) => j !== i) })} aria-label={`Remove charge ${i + 1}`} title="Remove">{Icon.close(16)}</button>
+      <FreeDays f={f} set={set} data={data} idp={idp} err={err} />
+
+      {atExit && (
+        <fieldset className="exit-edit">
+          <legend className="label">Port Exit <span className="label-opt">Optional</span></legend>
+          <p className="small muted exit-sub">The truck that loaded the cargo, and the container it carries.</p>
+          <div className="exit-grid">
+            <div>
+              <label className="label" htmlFor={`${idp}-plate`}>Truck plate number</label>
+              <input id={`${idp}-plate`} className="field mono-field" value={f.exitPlate} onChange={field('exitPlate')} autoComplete="off" spellCheck={false} placeholder="e.g. T 123 ABC" />
+            </div>
+            <div>
+              <label className="label" htmlFor={`${idp}-container`}>Container number</label>
+              <input id={`${idp}-container`} className="field mono-field" value={f.exitContainer} onChange={field('exitContainer')} autoComplete="off" spellCheck={false}
+                placeholder="e.g. MSKU1234567" aria-invalid={!!err.exitContainer} />
+            </div>
+            <div>
+              <label className="label" htmlFor={`${idp}-tag`}>Container tag</label>
+              <input id={`${idp}-tag`} className="field mono-field" value={f.exitTag} onChange={field('exitTag')} autoComplete="off" spellCheck={false} placeholder="Tag or seal number" />
+            </div>
+          </div>
+          {err.exitContainer && <p role="alert" className="field-err">{err.exitContainer}</p>}
+        </fieldset>
+      )}
+
+      {CHARGE_KINDS.map(({ kind, label, example }) => {
+        const rows = f.charges.map((c, i) => ({ c, i })).filter(({ c }) => c.kind === kind);
+        return (
+          <fieldset key={kind} className="charges-edit">
+            <legend className="label">{label} <span className="label-opt">For information · nothing is paid here</span></legend>
+            {rows.map(({ c, i }, n) => (
+              <div key={i} className="charge-row">
+                <input className="field" aria-label={`${label} ${n + 1} name`} placeholder={example} value={c.name} onChange={setCharge(i, 'name')} />
+                <input className="field num" aria-label={`${label} ${n + 1} amount`} inputMode="decimal" placeholder="0" value={c.amount} onChange={setCharge(i, 'amount')} />
+                <select className="field" aria-label={`${label} ${n + 1} currency`} value={c.currency} onChange={setCharge(i, 'currency')}>
+                  {data.currencies.map((cur) => <option key={cur}>{cur}</option>)}
+                </select>
+                <button type="button" className="file-act" onClick={() => set({ ...f, charges: f.charges.filter((_, j) => j !== i) })} aria-label={`Remove ${label.toLowerCase()} ${n + 1}`} title="Remove">{Icon.close(16)}</button>
+              </div>
+            ))}
+            {err[kind] && <p role="alert" className="field-err">{err[kind]}</p>}
+            <div className="charges-foot">
+              <button type="button" className="btn-link" onClick={() => set({ ...f, charges: [...f.charges, blankCharge(data.currencies, kind)] })}>
+                {Icon.plus(14)} Add {kind === 'tax' ? 'a tax or duty' : 'a shipping line charge'}
+              </button>
+              {rows.length > 0 && <span className="small muted num">Total {moneyList(chargeTotals([toBody(f)], kind))}</span>}
+            </div>
+          </fieldset>
+        );
+      })}
+    </>
+  );
+}
+
+// Free days at each stage reached and the two daily rates; demurrage and storage are
+// worked out from them as they are typed.
+function FreeDays({ f, set, data, idp, err }: { f: ShipmentForm; set: (f: ShipmentForm) => void; data: Snapshot; idp: string; err: Problems }) {
+  const body = toBody(f);
+  const now = darToday();
+  const calc = fees({ stageLog: body.stageLog, demurrageRate: body.demurrageRate, storageRate: body.storageRate }, now);
+  const setStage = (i: number, k: 'enteredOn' | 'freeDays') => (e: ChangeEvent<HTMLInputElement>) =>
+    set({ ...f, stageLog: f.stageLog.map((x, j) => (j === i ? { ...x, [k]: e.target.value } : x)) });
+  const field = (k: 'demurrageAmount' | 'demurrageCurrency' | 'storageAmount' | 'storageCurrency') =>
+    (e: ChangeEvent<HTMLInputElement | HTMLSelectElement>) => set({ ...f, [k]: e.target.value });
+  return (
+    <fieldset className="free-edit">
+      <legend className="label">Free days, demurrage and storage <span className="label-opt">Typed by SAS · worked out daily</span></legend>
+      <p className="small muted free-sub">The day each stage began, and the free days it allows. Leave free days empty where no charge runs.</p>
+      <ol className="free-rows" aria-label="Stages reached">
+        {f.stageLog.map((e, i) => {
+          const c = calc.clocks[i];
+          const n = data.stages.indexOf(e.stage) + 1;
+          const here = i === f.stageLog.length - 1;
+          return (
+            <li key={e.stage} className={`free-row${here ? ' is-now' : ''}`}>
+              <span className="free-stage"><span className="num">{n}.</span> {e.stage}{here && <span className="free-here">Now</span>}</span>
+              <span className={`num free-used${c?.daysOver ? ' is-over' : ''}`}>
+                {c?.daysUsed == null ? 'No start day' : c.freeDays === null ? plural(c.daysUsed, 'day') : c.daysOver ? `${plural(c.daysOver, 'day')} over` : `Day ${c.daysUsed} of ${c.freeDays}`}
+              </span>
+              <label className="free-cap">Began
+                <input type="date" className="field" value={e.enteredOn} max={now} onChange={setStage(i, 'enteredOn')} />
+              </label>
+              <label className="free-cap">Free days
+                <input className="field num" inputMode="numeric" placeholder="None" value={e.freeDays} onChange={setStage(i, 'freeDays')} />
+              </label>
+            </li>
+          );
+        })}
+      </ol>
+      {err.free && <p role="alert" className="field-err">{err.free}</p>}
+      <div className="rate-grid">
+        {([['demurrage', 'Demurrage a day', f.demurrageAmount, f.demurrageCurrency], ['storage', 'Storage a day', f.storageAmount, f.storageCurrency]] as const).map(([k, label, amount, cur]) => (
+          <div key={k}>
+            <label className="label" htmlFor={`${idp}-${k}`}>{label}</label>
+            <div className="rate-row">
+              <input id={`${idp}-${k}`} className="field num" inputMode="decimal" placeholder="0" value={amount} onChange={field(k === 'demurrage' ? 'demurrageAmount' : 'storageAmount')} />
+              <select className="field" aria-label={`${label} currency`} value={cur} onChange={field(k === 'demurrage' ? 'demurrageCurrency' : 'storageCurrency')}>
+                {data.currencies.map((x) => <option key={x}>{x}</option>)}
+              </select>
+            </div>
           </div>
         ))}
-        {err.charges && <p role="alert" className="field-err">{err.charges}</p>}
-        <div className="charges-foot">
-          <button type="button" className="btn-link" onClick={() => set({ ...f, charges: [...f.charges, blankCharge(data.currencies)] })}>{Icon.plus(14)} Add a charge</button>
-          {f.charges.length > 0 && <span className="small muted num">Total {moneyList(chargeTotals([toBody(f)]))}</span>}
-        </div>
-      </fieldset>
-    </>
+      </div>
+      {err.rates && <p role="alert" className="field-err">{err.rates}</p>}
+      <p className="free-total small" role="status">
+        <b className="num">{plural(calc.daysOver, 'day')}</b> past free days
+        {calc.demurrage && <> · Demurrage <b className="num">{money(calc.demurrage.amount, calc.demurrage.currency)}</b></>}
+        {calc.storage && <> · Storage <b className="num">{money(calc.storage.amount, calc.storage.currency)}</b></>}
+        {calc.daysOver > 0 && !calc.demurrage && !calc.storage && <> · add a daily rate to see the cost</>}
+        <span className="muted"> · as of {dayShort(now)}</span>
+      </p>
+    </fieldset>
   );
 }
 
@@ -424,8 +585,20 @@ function Editor({ item, data, act, toast, open, onDelete, onClose }: EditorProps
           <div className="review-sec-head">
             <h3 id="files-title">Documents</h3><span className="num small muted">{plural(item.files.length, 'file')}</span>
           </div>
-          <FileList files={item.files} onOpen={files.setViewing} onRemove={files.remove} removing={files.removing} />
-          <FilePicker onPick={files.add} progress={files.progress} errors={files.errors} hint="Bills of lading, assessments, release orders · up to 25 MB each" />
+          {DOC_KINDS.map(({ kind, label, hint }) => {
+            const other = DOC_KINDS.find((d) => d.kind !== kind)!;
+            const list = item.files.filter((x) => docKindOf(x) === kind);
+            return (
+              <div key={kind} className="doc-group">
+                <h4 className="doc-group-title">{label}<span className="num label-opt">{plural(list.length, 'file')}</span></h4>
+                <FileList files={list} onOpen={files.setViewing} onRemove={files.remove} removing={files.removing}
+                  onMove={(x) => files.move(x, other.kind)} moveLabel={`Move to ${other.label}`} />
+                <FilePicker onPick={(picked) => files.add(picked, kind)} progress={files.progress?.kind === kind ? files.progress : null}
+                  disabled={!!files.progress && files.progress.kind !== kind}
+                  errors={files.errors.kind === kind ? files.errors.list : []} hint={`${hint} · up to 25 MB each`} />
+              </div>
+            );
+          })}
           {files.viewing && <FileViewer file={files.viewing} files={item.files.filter((x) => x.viewable)} onClose={() => files.setViewing(null)} />}
         </section>
 
@@ -450,20 +623,29 @@ function Editor({ item, data, act, toast, open, onDelete, onClose }: EditorProps
 function useItemFiles(item: Item, toast: Toast) {
   const upload = useUpload();
   const act = useAction({ onError: (e) => toast(e.message) });
-  const [progress, setProgress] = useState<UploadProgress | null>(null);
-  const [errors, setErrors] = useState<UploadFailure[]>([]);
+  // Which group an upload or its failures belong to, so each shows under its own picker.
+  const [progress, setProgress] = useState<(UploadProgress & { kind: DocKind }) | null>(null);
+  const [errors, setErrors] = useState<{ kind: DocKind | null; list: UploadFailure[] }>({ kind: null, list: [] });
   const [viewing, setViewing] = useState<FileInfo | null>(null);
   const [removing, setRemoving] = useState<number | null>(null);
-  const add = async (picked: File[]) => {
-    setErrors([]);
+  const add = async (picked: File[], kind: DocKind) => {
+    setErrors({ kind: null, list: [] });
     try {
-      const failed = await upload(item.no, picked, setProgress);
-      setErrors(failed);
+      const failed = await upload(item.no, picked, (p) => setProgress({ ...p, kind }), undefined, kind);
+      setErrors({ kind, list: failed });
       const ok = picked.length - failed.length;
-      if (ok) toast(ok === 1 ? 'Document attached' : `${ok} documents attached`);
+      const label = DOC_KINDS.find((d) => d.kind === kind)!.label;
+      if (ok) toast(ok === 1 ? `Added to ${label}` : `${ok} documents added to ${label}`);
     } finally {
       setProgress(null);
     }
+  };
+  const move = (file: FileInfo, kind: DocKind) => {
+    setRemoving(file.id);
+    act.mutate({ path: `/items/${item.no}/files/${file.id}`, method: 'PATCH', body: { kind } }, {
+      onSuccess: () => toast(`${file.name} moved to ${DOC_KINDS.find((d) => d.kind === kind)!.label}`),
+      onSettled: () => setRemoving(null)
+    });
   };
   const remove = (file: FileInfo) => {
     setRemoving(file.id);
@@ -472,7 +654,7 @@ function useItemFiles(item: Item, toast: Toast) {
       onSettled: () => setRemoving(null)
     });
   };
-  return { add, remove, removing, progress, errors, viewing, setViewing };
+  return { add, move, remove, removing, progress, errors, viewing, setViewing };
 }
 
 interface NewShipmentProps {
@@ -485,14 +667,17 @@ interface NewShipmentProps {
 
 function NewShipment({ data, act, toast, onDone }: NewShipmentProps) {
   const ref = useRef<HTMLDialogElement>(null);
-  const [f, setF] = useState<ShipmentForm>({ site: data.sites[0] || '', title: '', info: '', stage: data.stages[0], startDate: '', finishDate: '', eta: '', charges: [] });
+  const [f, setF] = useState<ShipmentForm>(() => blankShipment(data));
   const [tried, setTried] = useState(false);
-  // Documents wait here until the shipment exists, then upload one by one.
-  const [pending, setPending] = useState<File[]>([]);
+  // Documents wait here, by kind, until the shipment exists, then upload one by one.
+  const [waiting, setWaiting] = useState<Record<DocKind, File[]>>({ bl: [], shipping: [] });
+  const pending = [...waiting.bl, ...waiting.shipping];
   const [progress, setProgress] = useState<UploadProgress | null>(null);
   const upload = useUpload();
   const tooBig = pending.filter((p) => p.size > MAX_FILE);
-  const pick = (list: File[]) => setPending((cur) => [...cur, ...list.filter((n) => !cur.some((c) => c.name === n.name && c.size === n.size))]);
+  const pick = (kind: DocKind) => (list: File[]) => setWaiting((w) => ({
+    ...w, [kind]: [...w[kind], ...list.filter((n) => !pending.some((c) => c.name === n.name && c.size === n.size))]
+  }));
   useEffect(() => { ref.current?.showModal(); }, []);
   const save = (e: FormEvent) => {
     e.preventDefault();
@@ -504,7 +689,11 @@ function NewShipment({ data, act, toast, onDone }: NewShipmentProps) {
         if (pending.length) {
           let failed: UploadFailure[] = [];
           try {
-            failed = await upload(no, pending, setProgress);
+            // One progress run across both kinds.
+            for (const { kind } of DOC_KINDS) {
+              const before = pending.indexOf(waiting[kind][0]);
+              failed = failed.concat(await upload(no, waiting[kind], (p) => setProgress({ ...p, index: before + p.index, total: pending.length }), undefined, kind));
+            }
           } catch {
             return;
           }
@@ -542,10 +731,16 @@ function NewShipment({ data, act, toast, onDone }: NewShipmentProps) {
               )}
             </div>
             <p className="ni-files-sub">RAI can open and download these once the shipment is added.</p>
-            <FilePicker onPick={pick} progress={progress} disabled={busy} />
-            <PendingFiles files={pending} disabled={busy}
-              onRemove={(i) => setPending(pending.filter((_, j) => j !== i))}
-              error={(p) => (p.size > MAX_FILE ? 'over 25 MB, remove it to continue' : null)} />
+            {progress && <FilePicker onPick={() => {}} progress={progress} disabled />}
+            {DOC_KINDS.map(({ kind, label, hint }) => (
+              <div key={kind} className="doc-group">
+                <h4 className="doc-group-title">{label}</h4>
+                {!progress && <FilePicker onPick={pick(kind)} disabled={busy} hint={`${hint} · up to 25 MB each`} />}
+                <PendingFiles files={waiting[kind]} disabled={busy}
+                  onRemove={(i) => setWaiting((w) => ({ ...w, [kind]: w[kind].filter((_, j) => j !== i) }))}
+                  error={(p) => (p.size > MAX_FILE ? 'over 25 MB, remove it to continue' : null)} />
+              </div>
+            ))}
           </section>
         </div>
 

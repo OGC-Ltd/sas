@@ -8,11 +8,31 @@ export type PresenceState = 'online' | 'away' | 'offline';
 // Why a browser is signed out: its link ended, its session ended, or it logged out.
 export type SignedOutReason = 'expired' | 'revoked' | 'session' | 'logout';
 
+// tax = taxes and duties (TRA); line = the shipping line's own charges.
+export type ChargeKind = 'tax' | 'line';
 export interface Charge {
   name: string;
   amount: number;
   currency: string;
+  kind: ChargeKind;
 }
+
+// A daily rate (demurrage or storage), entered by SAS.
+export interface Rate {
+  amount: number;
+  currency: string;
+}
+
+// One stage a shipment has reached: the day it entered (YYYY-MM-DD, typed by SAS or set
+// when the stage was picked) and the free days that stage allows (null = no clock).
+export interface StageEntry {
+  stage: string;
+  enteredOn: string | null;
+  freeDays: number | null;
+}
+
+// A shipment's documents come in two kinds: bills of lading, and everything else.
+export type DocKind = 'bl' | 'shipping';
 
 // A file on a shipment, on feedback, or (chat: true) on a message.
 export interface FileInfo {
@@ -23,6 +43,8 @@ export interface FileInfo {
   at: string;
   viewable: boolean;
   chat?: true;
+  // Only on a shipment's own documents.
+  kind?: DocKind;
 }
 
 // Review history from the original project-review app. Shipments no longer use it, but
@@ -78,6 +100,14 @@ export interface Item {
   finishDate: string | null;
   eta: string | null;
   charges: Charge[];
+  // At the last stage, Port Exit: the truck that loaded the cargo, its container and tag.
+  exitPlate: string | null;
+  exitContainer: string | null;
+  exitTag: string | null;
+  // Every stage reached, in order; the last is where the shipment is now.
+  stageLog: StageEntry[];
+  demurrageRate: Rate | null;
+  storageRate: Rate | null;
   createdAt: string;
   updatedAt: string;
   unread: number;
@@ -120,6 +150,8 @@ export interface ClientPerson {
   code: string;
   createdAt: string;
   lastUsedAt: string | null;
+  // Whether they get shipment updates by email.
+  notify: boolean;
 }
 
 export interface ClientLink {
@@ -140,6 +172,8 @@ export interface TeamMember {
   email: string;
   addedBy: string | null;
   addedAt: string;
+  // Whether they get free-days and due-date alerts by email.
+  notify: boolean;
 }
 
 export interface LineInfo {
@@ -173,6 +207,26 @@ export interface Snapshot {
   deletedItems?: DeletedItem[];
   // Only on the answer to adding a team member.
   added?: { email: string; invited: boolean };
+  // Only on the answer to a spreadsheet upload that was saved.
+  import?: ImportResult;
+}
+
+// A spreadsheet upload: each row checked, then (once confirmed) saved.
+export type ImportAction = 'add' | 'update' | 'same' | 'error';
+export interface ImportRow {
+  // The row number in the spreadsheet.
+  row: number;
+  title: string;
+  action: ImportAction;
+  // For an update: each changed field, "Field: before → after".
+  changes: string[];
+  error: string | null;
+  // A shipping line this row adds to the list.
+  newLine: string | null;
+}
+export interface ImportResult {
+  rows: ImportRow[];
+  imported?: { added: number; updated: number; skipped: number };
 }
 
 export interface SessionLink {
@@ -190,7 +244,7 @@ export interface Session {
 }
 
 // A notice for the bell. The same for the team and every client: everyone sees every shipment.
-export type NoticeKind = 'created' | 'due_soon' | 'finalized';
+export type NoticeKind = 'created' | 'due_soon' | 'finalized' | 'stage' | 'free_days';
 export interface Notice {
   id: number;
   kind: NoticeKind;

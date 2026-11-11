@@ -8,7 +8,9 @@
 $tones: (
   created: (var(--ph-transit), #EAF1FB),
   due_soon: (var(--await-fg), var(--await-bg)),
-  finalized: (var(--ok-fg), var(--ok-bg))
+  finalized: (var(--ok-fg), var(--ok-bg)),
+  stage: (var(--ink-2), var(--sunk)),
+  free_days: (var(--chg-fg), var(--chg-bg))
 );
 $ease: cubic-bezier(0.2, 0, 0, 1);
 

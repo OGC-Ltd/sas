@@ -31,12 +31,12 @@ type Sample = [line: string, consignment: string, stage: number, status: string,
 const SAMPLES: Sample[] = [
   ['Maersk', 'DEMO-MSK-001', 3, 'Sailing from Jebel Ali; ETA Dar es Salaam in 9 days.', '2026-10-28', '2026-11-30', []],
   ['Maersk', 'DEMO-MSK-002', 8, 'Assessment received from TRA; awaiting payment confirmation.', '2026-10-05', '2026-11-15',
-    [{ name: 'Import duty', amount: 18450000, currency: 'TZS' }, { name: 'VAT', amount: 9120000, currency: 'TZS' }]],
+    [{ name: 'Import duty', amount: 18450000, currency: 'TZS', kind: 'tax' }, { name: 'VAT', amount: 9120000, currency: 'TZS', kind: 'tax' }]],
   ['MSC (Mediterranean Shipping Company)', 'DEMO-MSC-001', 0, 'Container loaded at origin port.', '2026-11-04', '2026-12-10', []],
-  ['MSC (Mediterranean Shipping Company)', 'DEMO-MSC-002', 11, 'Delivery order issued; port charges settled by SAS.', '2026-09-20', '2026-11-08',
-    [{ name: 'Port storage', amount: 640, currency: 'USD' }, { name: 'Shipping line D/O fee', amount: 120, currency: 'USD' }]],
+  ['MSC (Mediterranean Shipping Company)', 'DEMO-MSC-002', 12, 'Delivery order issued; port charges settled by SAS.', '2026-09-20', '2026-11-08',
+    [{ name: 'Port storage', amount: 640, currency: 'USD', kind: 'line' }, { name: 'Shipping line D/O fee', amount: 120, currency: 'USD', kind: 'line' }]],
   ['CMA CGM', 'DEMO-CMA-001', 6, 'Documents lodged; waiting for verification slot.', '2026-10-12', '2026-11-20',
-    [{ name: 'Agency fee', amount: 350, currency: 'USD' }]]
+    [{ name: 'Agency fee', amount: 350, currency: 'USD', kind: 'line' }]]
 ];
 
 const link = tx(db, () => {

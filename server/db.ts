@@ -249,6 +249,9 @@ function migrate(db: DatabaseSync) {
     last_used_at TEXT
   )`);
   db.exec('CREATE INDEX IF NOT EXISTS client_people_link ON client_people(link_id)');
+  // Shipment updates by email: on for everyone until they (or the team) turn it off.
+  if (!columns(db, 'client_people').has('notify')) db.exec('ALTER TABLE client_people ADD COLUMN notify INTEGER NOT NULL DEFAULT 1');
+  if (!columns(db, 'team_members').has('notify')) db.exec('ALTER TABLE team_members ADD COLUMN notify INTEGER NOT NULL DEFAULT 1');
   // sessions.person_id: which person at a client signed in (NULL = the link's shared code).
   if (!columns(db, 'sessions').has('person_id')) db.exec('ALTER TABLE sessions ADD COLUMN person_id INTEGER');
   // Who did what on the team side: one row per change, with the member's email (or
@@ -314,6 +317,23 @@ function migrate(db: DatabaseSync) {
   );
   CREATE UNIQUE INDEX IF NOT EXISTS shipping_lines_name ON shipping_lines (project_id, lower(name));`);
   if (!itemCols.has('charges')) db.exec("ALTER TABLE items ADD COLUMN charges TEXT NOT NULL DEFAULT '[]'");
+  // Port Exit: the truck that loaded the cargo (plate), the container number and its tag.
+  for (const c of ['exit_plate', 'exit_container', 'exit_tag']) if (!itemCols.has(c)) db.exec(`ALTER TABLE items ADD COLUMN ${c} TEXT`);
+  // Daily demurrage and storage rates, typed by SAS (an amount and its currency, or NULL).
+  for (const [c, t] of [['demurrage_rate', 'REAL'], ['demurrage_currency', 'TEXT'], ['storage_rate', 'REAL'], ['storage_currency', 'TEXT']]) {
+    if (!itemCols.has(c)) db.exec(`ALTER TABLE items ADD COLUMN ${c} ${t}`);
+  }
+  // The day a shipment entered each stage it reached, and the free days that stage allows.
+  // Rows past the current stage are removed when the shipment is saved.
+  const hadStages = !!db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'item_stages'").get();
+  db.exec(`CREATE TABLE IF NOT EXISTS item_stages (
+    item_id INTEGER NOT NULL REFERENCES items(id) ON DELETE CASCADE,
+    stage TEXT NOT NULL,
+    entered_on TEXT,
+    free_days INTEGER,
+    PRIMARY KEY (item_id, stage)
+  )`);
+  if (!hadStages) backfillStageDates(db);
   const cols = columns(db, 'links');
   for (const [name, type] of [['label', "TEXT NOT NULL DEFAULT ''"], ['code', 'TEXT'], ['expires_at', 'TEXT'], ['last_used_at', 'TEXT']]) {
     if (!cols.has(name)) db.exec(`ALTER TABLE links ADD COLUMN ${name} ${type}`);
@@ -327,11 +347,18 @@ function migrate(db: DatabaseSync) {
            WHERE author = 'client' AND link_id IS NULL`);
 
   allowRejected(db);
+  widenNoticeKinds(db);
 
   // files.feedback_id: set on a file a client attached to their feedback; NULL for the
   // team's review files. reads.last_feedback_id: how far the team has seen feedback.
   if (!columns(db, 'files').has('feedback_id')) db.exec('ALTER TABLE files ADD COLUMN feedback_id INTEGER REFERENCES feedback(id)');
   db.exec('CREATE INDEX IF NOT EXISTS files_feedback ON files(feedback_id)');
+  // files.kind: a shipment document is a bill of lading ('bl') or a shipping document
+  // ('shipping', the default and what every earlier file became). NULL on feedback files.
+  if (!columns(db, 'files').has('kind')) {
+    db.exec('ALTER TABLE files ADD COLUMN kind TEXT');
+    db.exec("UPDATE files SET kind = 'shipping' WHERE feedback_id IS NULL");
+  }
   if (!columns(db, 'reads').has('last_feedback_id')) db.exec('ALTER TABLE reads ADD COLUMN last_feedback_id INTEGER NOT NULL DEFAULT 0');
 
   moveCommentsToMessages(db);
@@ -413,6 +440,56 @@ function allowRejected(db: DatabaseSync) {
         for (const i of indexes) db.exec(i);
       }
       if (db.prepare('PRAGMA foreign_key_check').all().length) throw new Error('foreign key check failed after widening review outcomes');
+    });
+  } finally {
+    db.exec('PRAGMA foreign_keys = ON');
+  }
+}
+
+// Stage entry days for shipments made before they were recorded, read from the activity
+// log: the day each "Stage: … → X" change (or "Added shipment …, at X") was saved, in Dar
+// es Salaam time. A stage with no such line has no day; SAS can type one in.
+function backfillStageDates(db: DatabaseSync) {
+  const darDay = (iso: string) => new Date(Date.parse(iso) + 3 * 60 * 60 * 1000).toISOString().slice(0, 10);
+  const items = db.prepare('SELECT id FROM items WHERE deleted_at IS NULL').all() as { id: number }[];
+  const logOf = db.prepare('SELECT action, detail, created_at FROM activity WHERE item_id = ? ORDER BY id');
+  const ins = db.prepare('INSERT OR REPLACE INTO item_stages (item_id, stage, entered_on) VALUES (?, ?, ?)');
+  tx(db, () => {
+    for (const { id } of items) {
+      const seen = new Map<string, string>();
+      for (const a of logOf.all(id) as { action: string; detail: string; created_at: string }[]) {
+        const added = a.action === 'Added shipment' ? /, at (.+)$/.exec(a.detail) : null;
+        if (added) seen.set(added[1], darDay(a.created_at));
+        for (const line of a.detail.split('\n')) {
+          const m = /^Stage: .+ → (.+)$/.exec(line);
+          if (m) seen.set(m[1], darDay(a.created_at));
+        }
+      }
+      for (const [stage, d] of seen) ins.run(id, stage, d);
+    }
+  });
+}
+
+// Two notice kinds joined later: a shipment moving to a new stage, and its free days
+// running out. The CHECK on notifications.kind is widened the same way as allowRejected.
+function widenNoticeKinds(db: DatabaseSync) {
+  const sqlOf = () => (db.prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'notifications'").get() as { sql: string }).sql;
+  if (sqlOf().includes("'free_days'")) return;
+  db.exec('PRAGMA foreign_keys = OFF');
+  try {
+    tx(db, () => {
+      const indexes = (db.prepare("SELECT sql FROM sqlite_master WHERE type = 'index' AND tbl_name = 'notifications' AND sql IS NOT NULL").all() as { sql: string }[])
+        .map((r) => r.sql);
+      const sql = sqlOf()
+        .replace("'created','due_soon','finalized')", "'created','due_soon','finalized','stage','free_days')")
+        .replace(/^CREATE TABLE\s+(?:IF NOT EXISTS\s+)?("?)\w+\1/, 'CREATE TABLE notifications__new');
+      if (!sql.includes("'free_days'")) throw new Error('could not widen notification kinds');
+      db.exec(sql);
+      db.exec('INSERT INTO notifications__new SELECT * FROM notifications');
+      db.exec('DROP TABLE notifications');
+      db.exec('ALTER TABLE notifications__new RENAME TO notifications');
+      for (const i of indexes) db.exec(i);
+      if (db.prepare('PRAGMA foreign_key_check').all().length) throw new Error('foreign key check failed after widening notice kinds');
     });
   } finally {
     db.exec('PRAGMA foreign_keys = ON');

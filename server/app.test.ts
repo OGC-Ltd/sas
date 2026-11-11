@@ -8,7 +8,8 @@ import { createApp, STAGES } from './app.ts';
 import type { Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import type { DatabaseSync } from 'node:sqlite';
-import type { Chat, FileInfo, Item, Notices, PresencePayload, Role, SessionLink, Snapshot } from '../shared/api.ts';
+import type { Chat, FileInfo, ImportResult, Item, Notices, PresencePayload, Role, SessionLink, Snapshot } from '../shared/api.ts';
+import { darToday, fees } from '../shared/fees.ts';
 
 const ADMIN = 'R-200288';
 let server: Server;
@@ -16,6 +17,8 @@ let url: string;
 let db: DatabaseSync;
 let pid: number;
 let link: ReturnType<typeof createClientLink>;
+// Sends the queued notice emails now, instead of after the usual wait.
+let sendQueuedMail: () => Promise<void>;
 // Rows read straight from SQLite in a test.
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 type Row = Record<string, any>;
@@ -32,6 +35,7 @@ type Answer = Omit<Required<Snapshot>, 'role' | 'items' | 'chat'> & {
   email: string | null;
   ended: string | null;
   link: SessionLink | null;
+  import: ImportResult;
 };
 // What the fake Mailtrap received.
 type Sent = { to: { email: string }[]; subject: string; text: string; html: string };
@@ -45,7 +49,9 @@ before(async () => {
   ins.run(pid, 1, 'Maersk', 'MSKU0000001', 'Loaded', STAGES[0], 8);
   ins.run(pid, 2, 'MSC', 'MSCU0000002', 'At sea', STAGES[3], 31);
   link = createClientLink(db, pid, { label: 'RAI' });
-  server = createApp(db).listen(0);
+  const app = createApp(db);
+  sendQueuedMail = app.locals.sendQueuedMail;
+  server = app.listen(0);
   await new Promise((r) => server.once('listening', r));
   url = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
 });
@@ -263,15 +269,17 @@ test('a shipment: consignment number, shipping line, a fixed stage, dates and ch
   const a = await signIn(ADMIN);
   const c = await signIn(link.code, link.token);
   const ship = { site: 'CMA CGM', title: 'CMAU7654321', info: 'Loaded', stage: STAGES[0], startDate: '2026-11-01', finishDate: '2026-11-20', eta: '2026-11-12',
-    charges: [{ name: 'Import duty', amount: 1500000, currency: 'TZS' }, { name: 'Agency fee', amount: 350, currency: 'USD' }] };
+    charges: [{ name: 'Import duty', amount: 1500000, currency: 'TZS', kind: 'tax' }, { name: 'Agency fee', amount: 350, currency: 'USD', kind: 'line' }] };
   let r = await a('/p/items', 'POST', ship);
   assert.equal(r.status, 200, JSON.stringify(r.body));
   const it = r.body.items.find((i) => i.title === 'CMAU7654321')!;
-  assert.deepEqual([it.site, it.stage, it.pct, it.startDate, it.finishDate], ['CMA CGM', STAGES[0], 8, '2026-11-01', '2026-11-20']);
+  assert.deepEqual([it.site, it.stage, it.pct, it.startDate, it.finishDate], ['CMA CGM', STAGES[0], 7, '2026-11-01', '2026-11-20']);
   assert.deepEqual(it.charges, ship.charges);
   assert.equal(it.eta, '2026-11-12');
   assert.deepEqual(r.body.stages, STAGES);
-  assert.equal(STAGES.length, 13);
+  assert.equal(STAGES.length, 14);
+  assert.equal(STAGES[10], 'Physical Verification');
+  assert.equal(STAGES[9], 'Payment of Duties & Fees');
 
   // The consignment number is unique (any case), the stage comes from the list, dates are in order, charges are complete.
   assert.equal((await a('/p/items', 'POST', { ...ship, title: 'cmau7654321' })).body.error, 'duplicate');
@@ -284,6 +292,9 @@ test('a shipment: consignment number, shipping line, a fixed stage, dates and ch
   assert.equal((await a('/p/items', 'POST', { ...ship, title: 'X1', eta: '2026-10-30' })).status, 400);
   assert.equal((await a('/p/items', 'POST', { ...ship, title: 'X1', charges: [{ name: 'Duty', amount: -1, currency: 'TZS' }] })).status, 400);
   assert.equal((await a('/p/items', 'POST', { ...ship, title: 'X1', charges: [{ name: 'Duty', amount: 5, currency: 'EUR' }] })).status, 400);
+  assert.equal((await a('/p/items', 'POST', { ...ship, title: 'X1', charges: [{ name: 'Duty', amount: 5, currency: 'TZS', kind: 'storage' }] })).status, 400);
+  assert.equal((await a('/p/items', 'POST', { ...ship, title: 'X1', exitContainer: 'MSKU12' })).status, 400);
+  assert.equal((await a('/p/items', 'POST', { ...ship, title: 'X1', exitPlate: 'T 123 <b>' })).status, 400);
 
   // No stage is skipped: a new shipment starts at stage 1, then moves one stage at a time; going back is allowed.
   assert.equal((await a('/p/items', 'POST', { ...ship, title: 'X2', stage: STAGES[1] })).body.error, 'stage_skipped');
@@ -293,13 +304,24 @@ test('a shipment: consignment number, shipping line, a fixed stage, dates and ch
     assert.equal(r.status, 200, `stage ${i + 1}`);
   }
   assert.equal(item((await a(`/p/items/${it.no}`, 'PATCH', { ...ship, stage: STAGES[3] })).body, it.no).stage, STAGES[3]);
-  assert.equal((await a(`/p/items/${it.no}`, 'PATCH', { ...ship, stage: STAGES[12] })).body.error, 'stage_skipped');
+  assert.equal((await a(`/p/items/${it.no}`, 'PATCH', { ...ship, stage: STAGES.at(-1) })).body.error, 'stage_skipped');
   for (let i = 4; i < STAGES.length - 1; i++) await a(`/p/items/${it.no}`, 'PATCH', { ...ship, stage: STAGES[i] });
 
   // Every field can be corrected; the stage sets the progress.
-  r = await a(`/p/items/${it.no}`, 'PATCH', { ...ship, title: 'CMAU7654322', stage: STAGES[12], charges: [] });
+  r = await a(`/p/items/${it.no}`, 'PATCH', { ...ship, title: 'CMAU7654322', stage: STAGES.at(-1), charges: [] });
   const edited = item(r.body, it.no);
   assert.deepEqual([edited.title, edited.pct, edited.charges], ['CMAU7654322', 100, []]);
+
+  // At Port Exit: the truck's plate, the container and its tag, tidied as they are saved.
+  r = await a(`/p/items/${it.no}`, 'PATCH', { ...ship, title: 'CMAU7654322', stage: STAGES.at(-1), exitPlate: ' t 123  abc ', exitContainer: 'cmau 765432-1', exitTag: 'SEAL 0042' });
+  const exited = item(r.body, it.no);
+  assert.deepEqual([exited.exitPlate, exited.exitContainer, exited.exitTag], ['T 123 ABC', 'CMAU7654321', 'SEAL 0042']);
+  assert.match(item(r.body, it.no).history![0].detail, /Plate number: — → T 123 ABC/);
+  assert.equal(item((await c('/p')).body, it.no).exitPlate, 'T 123 ABC');
+
+  // A charge saved without a kind is a tax.
+  r = await a(`/p/items/${it.no}`, 'PATCH', { ...ship, title: 'CMAU7654322', stage: STAGES.at(-1), charges: [{ name: 'Duty', amount: 5, currency: 'TZS' }] });
+  assert.equal(item(r.body, it.no).charges[0].kind, 'tax');
   assert.equal((await a(`/p/items/${it.no}`, 'PATCH', { ...ship, title: 'MSKU0000001' })).body.error, 'duplicate');
 
   // RAI reads; it cannot create, edit or delete, and the review routes are gone.
@@ -510,6 +532,14 @@ test('the team attaches files; clients open or download them; nothing else can',
   const f = item(await r.json() as Answer, 1).files.find((x) => x.name === 'Yard plan – rev B.pdf')!;
   assert.equal(f.size, pdf.length);
   assert.equal(f.viewable, true);
+  // A document is a shipping document unless it goes up as a bill of lading; it can move between the two.
+  assert.equal(f.kind, 'shipping');
+  r = await upload(teamCookie, 1, 'BL 001.pdf', 'application/pdf', pdf, { 'x-file-kind': 'bl' });
+  const bl = item(await r.json() as Answer, 1).files.find((x) => x.name === 'BL 001.pdf')!;
+  assert.equal(bl.kind, 'bl');
+  assert.equal((await upload(teamCookie, 1, 'x.pdf', 'application/pdf', pdf, { 'x-file-kind': 'invoice' })).status, 400);
+  assert.equal(item((await team(`/p/items/1/files/${bl.id}`, 'PATCH', { kind: 'shipping' })).body, 1).files.find((x) => x.id === bl.id)!.kind, 'shipping');
+  assert.equal((await client(`/p/items/1/files/${bl.id}`, 'PATCH', { kind: 'bl' })).status, 403);
 
   // A client sees it on the item and can open it inline or download it.
   const seen = item((await client('/p')).body, 1).files.map((x) => x.id);
@@ -925,7 +955,7 @@ test('notices: added, due within 3 days and finalised reach every client, live a
   // Saving again does not repeat the due notice; a new finish date in range does.
   const no = forShip[0].no;
   await team(`/p/items/${no}`, 'PATCH', { ...ship, info: 'Loaded' });
-  const count = async () => ((await cb('/p/notifications')).body as unknown as Notices).items.filter((n) => n.title === 'BELL0000001').length;
+  const count = async () => ((await cb('/p/notifications')).body as unknown as Notices).items.filter((n) => n.title === 'BELL0000001' && n.kind !== 'stage').length;
   assert.equal(await count(), 2);
   await team(`/p/items/${no}`, 'PATCH', { ...ship, finishDate: dayFromNow(1) });
   assert.equal(await count(), 3);
@@ -938,8 +968,12 @@ test('notices: added, due within 3 days and finalised reach every client, live a
   await until(/event: notification\ndata: .*"kind":"finalized"/);
   r = await cb('/p/notifications');
   assert.equal((r.body as unknown as Notices).items[0].kind, 'finalized');
-  await team(`/p/items/${no}`, 'PATCH', { ...ship, stage: STAGES[12], finishDate: dayFromNow(1) });
+  await team(`/p/items/${no}`, 'PATCH', { ...ship, stage: STAGES.at(-1), finishDate: dayFromNow(1) });
   assert.equal(await count(), 4);
+  // Every stage in between was a notice of its own.
+  const moves = ((await cb('/p/notifications')).body as unknown as Notices).items.filter((n) => n.title === 'BELL0000001' && n.kind === 'stage');
+  assert.equal(moves.length, STAGES.length - 2);
+  assert.match(moves.at(-1)!.text, /^Moved to stage 2 of 14, /);
 
   // Read state is each person's own: B reads one, then all; A's are untouched.
   const before = ((await cb('/p/notifications')).body as unknown as Notices).unread;
@@ -955,4 +989,140 @@ test('notices: added, due within 3 days and finalised reach every client, live a
   await team(`/p/items/${no}`, 'DELETE');
   assert.equal(await count(), 0);
   ctrl.abort();
+});
+
+// Days in Dar es Salaam, n days from today.
+const darDay = (n: number) => new Date(Date.parse(`${darToday()}T00:00:00Z`) + n * 24 * 60 * 60 * 1000).toISOString().slice(0, 10);
+
+test('free days, demurrage and storage: stage days recorded, free days and rates kept, worked out from them', async () => {
+  const a = await signIn(ADMIN);
+  const c = await signIn(link.code, link.token);
+  const ship = { site: 'Maersk', title: 'FREE0000001', info: '', stage: STAGES[0],
+    stageLog: [{ stage: STAGES[0], freeDays: 3 }], demurrageRate: { amount: 50, currency: 'USD' }, storageRate: { amount: 20000, currency: 'TZS' } };
+  let r = await a('/p/items', 'POST', ship);
+  assert.equal(r.status, 200, JSON.stringify(r.body));
+  let it = r.body.items.find((i) => i.title === 'FREE0000001')!;
+  // A new shipment begins its first stage today.
+  assert.deepEqual(it.stageLog, [{ stage: STAGES[0], enteredOn: darToday(), freeDays: 3 }]);
+  assert.deepEqual([it.demurrageRate, it.storageRate], [{ amount: 50, currency: 'USD' }, { amount: 20000, currency: 'TZS' }]);
+
+  // Moving on: the next stage begins today; the first one's day and free days can be corrected.
+  r = await a(`/p/items/${it.no}`, 'PATCH', { ...ship, stage: STAGES[1], stageLog: [{ stage: STAGES[0], enteredOn: darDay(-10), freeDays: 4 }],
+    demurrageRate: { amount: 60, currency: 'USD' } });
+  it = item(r.body, it.no);
+  assert.deepEqual(it.stageLog.map((e) => [e.enteredOn, e.freeDays]), [[darDay(-10), 4], [darToday(), null]]);
+  // 10 days at stage 1 with 4 free: 6 days over, at USD 60 and TZS 20,000 a day.
+  const f = fees(it, darToday());
+  assert.deepEqual([f.daysOver, f.demurrage, f.storage], [6, { amount: 360, currency: 'USD' }, { amount: 120000, currency: 'TZS' }]);
+  // RAI sees the same numbers.
+  assert.deepEqual(item((await c('/p')).body, it.no).stageLog, it.stageLog);
+  assert.match(it.history![0].detail, /Free days: Origin Loading & Port Handling 3 → Origin Loading & Port Handling 4/);
+  assert.match(it.history![0].detail, /Demurrage rate: USD 50 a day → USD 60 a day/);
+
+  // What is checked: whole free days, no start after today, a known currency.
+  assert.equal((await a(`/p/items/${it.no}`, 'PATCH', { ...ship, stage: STAGES[1], stageLog: [{ stage: STAGES[1], freeDays: -1 }] })).status, 400);
+  assert.equal((await a(`/p/items/${it.no}`, 'PATCH', { ...ship, stage: STAGES[1], stageLog: [{ stage: STAGES[1], freeDays: 2.5 }] })).status, 400);
+  assert.equal((await a(`/p/items/${it.no}`, 'PATCH', { ...ship, stage: STAGES[1], stageLog: [{ stage: STAGES[1], enteredOn: darDay(2) }] })).status, 400);
+  assert.equal((await a(`/p/items/${it.no}`, 'PATCH', { ...ship, stage: STAGES[1], demurrageRate: { amount: 5, currency: 'EUR' } })).status, 400);
+
+  // Free days at the current stage running out is a notice, once.
+  r = await a(`/p/items/${it.no}`, 'PATCH', { ...ship, stage: STAGES[1], stageLog: [{ stage: STAGES[1], enteredOn: darDay(-5), freeDays: 2 }] });
+  assert.equal(r.status, 200, JSON.stringify(r.body));
+  await a(`/p/items/${it.no}`, 'PATCH', { ...ship, stage: STAGES[1], info: 'Again' });
+  const notes = ((await c('/p/notifications')).body as unknown as Notices).items.filter((n) => n.title === 'FREE0000001' && n.kind === 'free_days');
+  assert.equal(notes.length, 1);
+  assert.match(notes[0].text, /^Free days at Export Customs Clearance ran out on /);
+
+  // Going back a stage drops the later stage's day.
+  r = await a(`/p/items/${it.no}`, 'PATCH', { ...ship, stage: STAGES[0] });
+  assert.equal(item(r.body, it.no).stageLog.length, 1);
+  assert.equal(get(db, 'SELECT COUNT(*) AS n FROM item_stages WHERE item_id = (SELECT id FROM items WHERE title = ?)', 'FREE0000001').n, 1);
+});
+
+test('spreadsheet upload: every row checked first, then the good rows saved together', async () => {
+  const a = await signIn(ADMIN);
+  const c = await signIn(link.code, link.token);
+  const before = item((await a('/p')).body, 1);
+  const rowsIn = [
+    { row: 2, title: 'XLS0000001', site: 'maersk', stage: '5', startDate: '2026-11-01' },
+    { row: 3, title: 'MSKU0000001', info: 'Updated from Excel' },
+    { row: 4, title: 'XLS0000002', site: 'Evergreen Line', stage: 'receiving' },
+    { row: 5, title: '', site: 'Maersk' },
+    { row: 6, title: 'XLS0000003', site: 'Maersk', stage: 'Docking' },
+    { row: 7, title: 'xls0000001', site: 'Maersk' },
+    { row: 8, title: 'XLS0000004', site: 'Maersk', eta: '20/11/2026' }
+  ];
+  // Checking saves nothing.
+  let r = await a('/p/items/import', 'POST', { rows: rowsIn });
+  assert.equal(r.status, 200, JSON.stringify(r.body));
+  const check = r.body as unknown as ImportResult;
+  assert.deepEqual(check.rows.map((x) => x.action), ['add', 'update', 'add', 'error', 'error', 'error', 'error']);
+  assert.deepEqual(check.rows[1].changes, [`Status: ${before.info} → Updated from Excel`]);
+  assert.equal(check.rows[2].newLine, 'Evergreen Line');
+  assert.match(check.rows[4].error!, /No stage called “Docking”/);
+  assert.match(check.rows[5].error!, /on an earlier row too/);
+  assert.match(check.rows[6].error!, /ETA must be a date/);
+  assert.ok(!(await a('/p')).body.items.some((i) => i.title === 'XLS0000001'));
+  assert.equal((await c('/p/items/import', 'POST', { rows: rowsIn })).status, 403);
+  assert.equal((await a('/p/items/import', 'POST', { rows: [] })).status, 400);
+
+  // Saving: the good rows go in; the rest are skipped.
+  r = await a('/p/items/import', 'POST', { rows: rowsIn, commit: true });
+  assert.equal(r.status, 200, JSON.stringify(r.body));
+  assert.deepEqual(r.body.import.imported, { added: 2, updated: 1, skipped: 4 });
+  const added = r.body.items.find((i) => i.title === 'XLS0000001')!;
+  // A row may start at any stage; only that stage gets today as its day.
+  assert.deepEqual([added.site, added.stage, added.startDate], ['Maersk', STAGES[4], '2026-11-01']);
+  assert.deepEqual(added.stageLog.map((e) => e.enteredOn), [null, null, null, null, darToday()]);
+  assert.ok(r.body.sites.includes('Evergreen Line'));
+  // The update kept everything the row left empty.
+  const updated = item(r.body, 1);
+  assert.deepEqual([updated.info, updated.site, updated.stage, updated.charges], ['Updated from Excel', before.site, before.stage, before.charges]);
+  assert.equal(r.body.activity.find((x) => x.action === 'Uploaded a spreadsheet')!.detail, '2 shipments added, 1 updated, 4 rows skipped');
+});
+
+test('update emails: clients hear how shipments move, the team about free days; one email each; each can turn them off', async () => {
+  const mail = fakeMail();
+  try {
+    const a = await signIn(ADMIN);
+    await sendQueuedMail();
+    db.prepare("INSERT INTO client_people (link_id, email, code) VALUES (?, 'ops@rai.example.test', '731001')").run(link.id);
+    db.prepare("INSERT INTO client_people (link_id, email, code, notify) VALUES (?, 'quiet@rai.example.test', '731002', 0)").run(link.id);
+    db.prepare("INSERT INTO team_members (project_id, email, code) VALUES (?, 'ops@sas.example.test', '731003')").run(pid);
+    mail.sent.length = 0;
+
+    const ship = { site: 'Maersk', title: 'MAIL0000001', info: '', stage: STAGES[0] };
+    let r = await a('/p/items', 'POST', ship);
+    const no = r.body.items.find((i) => i.title === 'MAIL0000001')!.no;
+    await a(`/p/items/${no}`, 'PATCH', { ...ship, stage: STAGES[1], stageLog: [{ stage: STAGES[1], enteredOn: darDay(-4), freeDays: 1 }] });
+    // Nothing goes until the wait is over; then one email per person.
+    assert.equal(mail.sent.length, 0);
+    await sendQueuedMail();
+    const to = (email: string) => mail.sent.filter((m) => m.to[0].email === email);
+    assert.equal(to('ops@rai.example.test').length, 1);
+    const client = to('ops@rai.example.test')[0];
+    assert.match(client.text, /MAIL0000001 \(Maersk\): New shipment on Maersk/);
+    assert.match(client.text, /MAIL0000001 \(Maersk\): Moved to stage 2 of 14, Export Customs Clearance/);
+    assert.doesNotMatch(client.text, /Free days/);
+    assert.equal(to('quiet@rai.example.test').length, 0);
+    const team = to('ops@sas.example.test');
+    assert.equal(team.length, 1);
+    assert.match(team[0].text, /MAIL0000001 \(Maersk\): Free days at Export Customs Clearance ran out/);
+    assert.doesNotMatch(team[0].text, /Moved to stage/);
+
+    // Turned off, nothing more goes to them.
+    const person = get(db, "SELECT id FROM client_people WHERE email = 'ops@rai.example.test'");
+    r = await a(`/p/links/${link.id}/people/${person.id}/notify`, 'POST', { on: false });
+    assert.equal(r.body.links.find((l) => l.id === link.id)!.people.find((p) => p.id === person.id)!.notify, false);
+    r = await a('/p/team/notify', 'POST', { email: 'ops@sas.example.test', on: false });
+    assert.equal(r.body.team.find((m) => m.email === 'ops@sas.example.test')!.notify, false);
+    mail.sent.length = 0;
+    await a(`/p/items/${no}`, 'PATCH', { ...ship, stage: STAGES[2] });
+    await sendQueuedMail();
+    assert.deepEqual(mail.sent.map((m) => m.to[0].email).filter((e) => e.endsWith('.example.test')), []);
+  } finally {
+    mail.restore();
+    db.prepare("DELETE FROM client_people WHERE email LIKE '%@rai.example.test'").run();
+    db.prepare("DELETE FROM team_members WHERE email = 'ops@sas.example.test'").run();
+  }
 });

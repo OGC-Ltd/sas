@@ -2,7 +2,7 @@ import { useEffect, useRef, useSyncExternalStore } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import type { QueryClient } from '@tanstack/react-query';
 import type {
-  ApiErrorBody, Chat, FileInfo, Item, Notice, Notices, PresencePayload, PresenceState, Session, SignedOutReason, Snapshot, TypingPayload
+  ApiErrorBody, Chat, DocKind, FileInfo, ImportResult, Item, Notice, Notices, PresencePayload, PresenceState, Session, SignedOutReason, Snapshot, TypingPayload
 } from '../../shared/api';
 
 export class ApiError extends Error {
@@ -37,6 +37,9 @@ async function call<T>(path: string, { method = 'GET', body }: { method?: Method
   }
   return data as T;
 }
+
+// A spreadsheet's rows, checked by the server without saving anything.
+export const previewImport = (rows: unknown[]) => call<ImportResult>('/p/items/import', { method: 'POST', body: { rows } });
 
 // Errors that mean "this browser is no longer signed in".
 export const SIGNED_OUT = new Set(['unauthenticated', 'link_expired', 'link_revoked']);
@@ -156,13 +159,14 @@ export const fileUrl = (f: Pick<FileInfo, 'id' | 'chat'>, download = false) => `
 
 // One file as raw bytes. XHR rather than fetch, for upload progress. The name and the
 // real type travel in headers; the body is always octet-stream so nothing parses it.
-function sendFile<T>(path: string, file: File, onProgress?: (fraction: number) => void) {
+function sendFile<T>(path: string, file: File, onProgress?: (fraction: number) => void, kind?: DocKind) {
   return new Promise<T>((resolve, reject) => {
     const x = new XMLHttpRequest();
     x.open('POST', path);
     x.setRequestHeader('content-type', 'application/octet-stream');
     x.setRequestHeader('x-file-name', encodeURIComponent(file.name));
     x.setRequestHeader('x-file-type', file.type || 'application/octet-stream');
+    if (kind) x.setRequestHeader('x-file-kind', kind);
     x.upload.onprogress = (e) => { if (e.lengthComputable) onProgress?.(e.loaded / e.total); };
     x.onload = () => {
       let data: Partial<ApiErrorBody> = {};
@@ -193,7 +197,8 @@ export interface UploadFailure {
 export function useUpload() {
   const qc = useQueryClient();
   // With a feedback id the files go onto that feedback entry (clients); without, onto the item (team).
-  return async (no: number, files: File[], progress?: (p: UploadProgress) => void, feedbackId?: number) => {
+  // A shipment document goes up as a bill of lading or a shipping document (`kind`).
+  return async (no: number, files: File[], progress?: (p: UploadProgress) => void, feedbackId?: number, kind?: DocKind) => {
     const path = feedbackId ? `/api/p/items/${no}/feedback/${feedbackId}/files` : `/api/p/items/${no}/files`;
     const failed: UploadFailure[] = [];
     for (let i = 0; i < files.length; i++) {
@@ -202,7 +207,7 @@ export function useUpload() {
       if (!file.size) { failed.push({ name: file.name, message: 'empty' }); continue; }
       progress?.({ index: i, total: files.length, name: file.name, fraction: 0 });
       try {
-        const snap = await sendFile<Snapshot>(path, file, (fraction) => progress?.({ index: i, total: files.length, name: file.name, fraction }));
+        const snap = await sendFile<Snapshot>(path, file, (fraction) => progress?.({ index: i, total: files.length, name: file.name, fraction }), kind);
         qc.setQueryData(reviewKey, snap);
       } catch (err) {
         if (isSignedOut(err)) { signOutLocally(qc, err as ApiError); throw err; }

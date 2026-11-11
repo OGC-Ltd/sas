@@ -34,6 +34,7 @@ export type PersonRow = {
   code: string;
   created_at: string;
   last_used_at: string | null;
+  notify: number;
 };
 
 // A session joined to its link (all link columns are NULL for a team session).
@@ -67,6 +68,13 @@ export type ItemRow = {
   finish_date: string | null;
   eta: string | null;
   charges: string;
+  exit_plate: string | null;
+  exit_container: string | null;
+  exit_tag: string | null;
+  demurrage_rate: number | null;
+  demurrage_currency: string | null;
+  storage_rate: number | null;
+  storage_currency: string | null;
   created_at: string;
   updated_at: string;
   deleted_at: string | null;
@@ -108,6 +116,7 @@ export type FileRow = {
   type: string;
   size: number;
   stored: string;
+  kind: string | null;
   created_at: string;
 };
 

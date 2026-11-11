@@ -20,13 +20,38 @@ Fixed, in this order (`STAGES` in `server/app.ts`). A shipment's progress bar is
 8. Verification & Inspection
 9. Tax Assessment
 10. Payment of Duties & Fees
-11. Customs Release Order
-12. Delivery Order & Port Clearance
-13. Final Port Exit & Destination Transit
+11. Physical Verification
+12. Customs Release Order
+13. Delivery Order & Port Clearance
+14. Final Port Exit & Destination Transit
 
-The overview groups them into four phases: at origin (1–3), on the water (4), port & customs (5–12) and final exit (13). A shipment past its finish date and not yet at stage 13 shows as overdue.
+The overview groups them into four phases: at origin (1–3), on the water (4), port & customs (5–13) and final exit (14). A shipment past its finish date and not yet at stage 14 shows as overdue. Physical Verification joined as stage 11 later; shipments keep their stage and their progress bar is recalculated on start.
 
-Each shipment can carry an ETA (expected arrival day), picked on a calendar and stored as `eta` (YYYY-MM-DD, not before the start date). Nothing sends on it yet; it is there for the WhatsApp notifications planned next.
+Each shipment can carry an ETA (expected arrival day), picked on a calendar and stored as `eta` (YYYY-MM-DD, not before the start date).
+
+At the last stage the form also takes the truck's plate number (capitals, one space between parts, as the tracking tool writes it), the container number (ISO 6346: 4 letters, 7 digits) and the container tag.
+
+### Free days, demurrage and storage
+
+SAS types, for each stage a shipment reaches, the day it began (filled in as today when the stage is picked, and editable) and the free days that stage allows (empty means no charge clock there). SAS also types a daily demurrage rate and a daily storage rate, each in TZS or USD. The rest is worked out each day (`shared/fees.ts`, used by the server and the page alike):
+
+- days used = days from the day a stage began until the next one began, or until today for the current stage, counting the first day as day 1
+- days over = days used − free days, never below 0, summed over the stages with free days
+- demurrage = days over × demurrage rate; storage = days over × storage rate
+
+Stage days are stored in `item_stages`. Shipments that existed before were given their days from the activity log where a stage change was recorded.
+
+### Charges and documents
+
+Charges are of two kinds: taxes and duties, and shipping line charges. Documents are of two kinds: Bill of Lading, and Shipping Documents; a document can be moved between them. The top of the dashboard totals the four costs (taxes and duties, shipping line charges, demurrage, storage) per currency; picking one shows only the shipments that carry it.
+
+### Upload from Excel
+
+**Upload Excel** takes a `.xlsx` with the columns Consignment number, Shipping line, Stage (number or name), Status update, Start date, Finish date and ETA; the dialog offers a template. The page reads the file, the server checks every row and says what it would do (add, update, nothing, or what is wrong), and only on **Save** are the good rows saved, together. A consignment already on the tracker is updated and its empty cells leave fields as they are; a row may set any stage; a shipping line not on the list is added.
+
+### Update emails
+
+By the kind of person: client people get an email when a shipment is added, moves to a new stage or finishes; team members get one when a finish date is 3 days off or free days run out (the last free day is today or tomorrow, and again once they are used up). Notices wait a minute and go out as one email per person, so an upload sends one summary. Each person's emails can be turned off: **Updates** next to a client person under Client access, **Alerts** next to a team member under Team.
 
 ## Who sees what
 
@@ -35,7 +60,8 @@ Each shipment can carry an ETA (expected arrival day), picked on a calendar and 
 | Signs in with | their own email at `/signin`, then a 6-digit code emailed to it | their link `/c/<token>` and its code `R-######` |
 | Shipments | add, edit and delete them; every field can be corrected | read them, by shipping line and phase |
 | Consignment number | typed by hand; unique among live shipments (any case) | — |
-| Taxes and charges | name, amount and currency (TZS or USD) per line | see each line and the totals per currency |
+| Taxes and charges | name, amount and currency (TZS or USD) per line, as taxes and duties or shipping line charges | see each line and the totals per currency |
+| Free days | the day each stage began, its free days, the daily demurrage and storage rates | the days used and over, and what demurrage and storage come to |
 | Messages | one conversation per client, or one message to all | their own conversation with SAS |
 | Files | attach documents (25 MB each, 30 per shipment) | preview or download them |
 | Access | issue, extend, revoke and reactivate client links | stay signed in until they log out or the link ends |
@@ -154,13 +180,17 @@ A JSON API under `/api`. Everything except health and sign-in needs the session 
 | `POST` | `/api/p/items/:no/decision` | client | Approve or request changes |
 | `POST` | `/api/p/items/:no/undo` | client | Undo the last decision |
 | `POST` | `/api/p/items` | team | Create an item |
-| `PATCH` | `/api/p/items/:no` | team | Edit an item |
+| `PATCH` | `/api/p/items/:no` | team | Edit an item, with `stageLog` (`[{ stage, enteredOn, freeDays }]`), `demurrageRate` and `storageRate` (`{ amount, currency }`) |
+| `POST` | `/api/p/items/import` | team | Check spreadsheet `{ rows }` without saving; with `commit: true`, save the good rows |
+| `PATCH` | `/api/p/items/:no/files/:id` | team | Move a document to `{ kind: 'bl' \| 'shipping' }` |
 | `POST` | `/api/p/items/:no/submit`, `/resubmit` | team | Send an item to the client |
-| `POST` | `/api/p/items/:no/files` | team | Upload a file (raw body, `X-File-Name` header) |
+| `POST` | `/api/p/items/:no/files` | team | Upload a file (raw body, `X-File-Name` header; `X-File-Kind: bl` for a bill of lading) |
 | `GET` | `/api/p/files/:id` | signed in | Open a file; add `?download=1` to download |
 | `POST` | `/api/p/links`, `/api/p/links/:id/{expiry,revoke,reactivate,code,email}` | team | Manage client links; `email` adds each address as a person with their own code |
 | `POST` | `/api/p/links/:id/people/:pid/{code,remove}` | team | Give one client person a new code (emailed), or remove them |
+| `POST` | `/api/p/links/:id/people/:pid/notify` | team | Turn one client person's update emails `{ on }` or off |
 | `POST` | `/api/p/team`, `/api/p/team/remove` | team | Add or remove `{ email }` on the team list; removing signs that person out |
+| `POST` | `/api/p/team/notify` | team | Turn a team member's alert emails `{ email, on }` on or off |
 
 Writes must be sent as `application/json`; anything else gets a `415`. A cross-site form can’t send that without a CORS preflight. File uploads are the one exception, because their required custom header forces the same preflight.
 

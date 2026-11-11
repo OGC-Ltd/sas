@@ -5,16 +5,17 @@ import { existsSync, mkdirSync, mkdtempSync, unlinkSync, writeFileSync } from 'n
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createHash, randomBytes, randomInt, timingSafeEqual } from 'node:crypto';
-import { mailReady, sendMail, personCodeEmail, teamCodeEmail, MailError } from './mail.ts';
+import { mailReady, sendMail, personCodeEmail, teamCodeEmail, noticesEmail, MailError } from './mail.ts';
 import { tx, createClientLink, newCode, normaliseCode, linkStatus, adminDigits, DAY, DEFAULT_DAYS, projectLines } from './db.ts';
 import type { LineRow } from './db.ts';
 import type {
   ActivityRow, EventRow, FeedbackRow, FileRow, ItemRow, LinkRow, MessageFileRow, MessageRow, NotificationRow, PersonRow, ProjectRow, SessionRow
 } from './rows.ts';
 import type {
-  ActivityEntry, Chat, ChatMessage, ClientLink, Feedback, FileInfo, Item, LinkStatus, Notice, NoticeKind, Notices, PresencePayload,
-  PresenceState, ReviewEvent, Role, Session, Snapshot
+  ActivityEntry, Charge, Chat, ChatMessage, ClientLink, DocKind, Feedback, FileInfo, ImportResult, ImportRow, Item, LinkStatus, Notice, NoticeKind, Notices,
+  PresencePayload, PresenceState, Rate, ReviewEvent, Role, Session, Snapshot, StageEntry
 } from '../shared/api.ts';
+import { darToday, stageClocks } from '../shared/fees.ts';
 
 // The shipment stages SAS Logistics reports on, in order. Fixed: SAS picks one per
 // shipment and cannot rename them. A shipment's progress is its place in this list.
@@ -29,11 +30,14 @@ export const STAGES = [
   'Verification & Inspection',
   'Tax Assessment',
   'Payment of Duties & Fees',
+  'Physical Verification',
   'Customs Release Order',
   'Delivery Order & Port Clearance',
   'Final Port Exit & Destination Transit'
 ];
 export const CURRENCIES = ['TZS', 'USD'];
+const CHARGE_KINDS = ['tax', 'line'];
+const DOC_KINDS = ['bl', 'shipping'];
 const MAX_CHARGES = 30;
 const stagePct = (s: string) => Math.round(((STAGES.indexOf(s) + 1) / STAGES.length) * 100);
 const MAX_TEXT = 4000;
@@ -112,6 +116,7 @@ function purgeExpiredItems(db: DatabaseSync, filesDir: string) {
     }
     tx(db, () => {
       db.prepare('DELETE FROM reads WHERE item_id = ?').run(id);
+      db.prepare('DELETE FROM item_stages WHERE item_id = ?').run(id);
       db.prepare('DELETE FROM events WHERE item_id = ?').run(id);
       db.prepare('DELETE FROM files WHERE item_id = ?').run(id);
       db.prepare('DELETE FROM feedback WHERE item_id = ?').run(id);
@@ -120,7 +125,9 @@ function purgeExpiredItems(db: DatabaseSync, filesDir: string) {
       // Keep the item number reserved, but erase the item and its review data.
       db.prepare(`UPDATE items SET title = '', site = '', info = '', stage = '',
                   pct = 0, status = 'draft', version = 0, submitted_at = NULL, change_note = '',
-                  start_date = NULL, finish_date = NULL, eta = NULL, charges = '[]'
+                  start_date = NULL, finish_date = NULL, eta = NULL, charges = '[]',
+                  exit_plate = NULL, exit_container = NULL, exit_tag = NULL,
+                  demurrage_rate = NULL, demurrage_currency = NULL, storage_rate = NULL, storage_currency = NULL
                   WHERE id = ?`).run(id);
     });
   }
@@ -144,38 +151,85 @@ const day = (v: unknown, field: string) => {
   }
   return v;
 };
-// Taxes and charges due on a shipment: a name, an amount and its currency. Information
-// only; nothing is paid through the platform.
+// Charges due on a shipment: a name, an amount, its currency and its kind (taxes and
+// duties, or the shipping line's charges). Information only; nothing is paid here.
+// A charge saved before kinds existed is a tax.
 const charges = (v: unknown) => {
   if (v === undefined || v === null) return [];
   if (!Array.isArray(v)) throw new HttpError(400, 'invalid', 'Charges must be a list');
   if (v.length > MAX_CHARGES) throw new HttpError(400, 'invalid', `Add up to ${MAX_CHARGES} charges`);
-  return v.map((c: { name?: unknown; amount?: unknown; currency?: unknown } | null) => {
+  return v.map((c: { name?: unknown; amount?: unknown; currency?: unknown; kind?: unknown } | null) => {
     const name = text(c?.name, 'Charge name', { max: 120 });
     const amount = Number(c?.amount);
     if (!Number.isFinite(amount) || amount < 0 || amount > 1e13) throw new HttpError(400, 'invalid', `Enter an amount for ${name}`);
     const currency = typeof c?.currency === 'string' && CURRENCIES.includes(c.currency) ? c.currency : null;
     if (!currency) throw new HttpError(400, 'invalid', `Pick TZS or USD for ${name}`);
-    return { name, amount: Math.round(amount * 100) / 100, currency };
+    const kind = c?.kind === undefined || c?.kind === null ? 'tax' : c.kind;
+    if (typeof kind !== 'string' || !CHARGE_KINDS.includes(kind)) throw new HttpError(400, 'invalid', `Pick taxes and duties or shipping line for ${name}`);
+    return { name, amount: Math.round(amount * 100) / 100, currency, kind };
   });
 };
+const chargeList = (json: string | null | undefined): Charge[] => (JSON.parse(json || '[]') as Charge[]).map((c) => ({ ...c, kind: c.kind || 'tax' }));
 
-function itemRow(r: ItemRow) {
+// Port Exit details, each optional. A plate is kept as written in capitals, one space between
+// parts (as the tracking tool shows it); a container number is ISO 6346: 4 letters, 7 digits.
+const plate = (v: unknown) => {
+  const s = text(v, 'Plate number', { required: false, max: 20 }).toUpperCase().replace(/\s+/g, ' ');
+  if (s && !/^[A-Z0-9][A-Z0-9 -]*$/.test(s)) throw new HttpError(400, 'invalid', 'A plate number has only letters, digits and spaces');
+  return s || null;
+};
+// A daily demurrage or storage rate: an amount and its currency, or nothing.
+const rate = (v: unknown, what: string): Rate | null => {
+  if (v === undefined || v === null || v === '') return null;
+  const r = v as { amount?: unknown; currency?: unknown };
+  if (r.amount === undefined || r.amount === null || r.amount === '') return null;
+  const amount = Number(r.amount);
+  if (!Number.isFinite(amount) || amount < 0 || amount > 1e10) throw new HttpError(400, 'invalid', `Enter the ${what} rate a day as a number`);
+  const currency = typeof r.currency === 'string' && CURRENCIES.includes(r.currency) ? r.currency : null;
+  if (!currency) throw new HttpError(400, 'invalid', `Pick TZS or USD for the ${what} rate`);
+  return { amount: Math.round(amount * 100) / 100, currency };
+};
+const rateOf = (amount: number | null, currency: string | null): Rate | null => (amount === null || !currency ? null : { amount, currency });
+const freeDaysOf = (v: unknown, stageName: string) => {
+  if (v === undefined || v === null || v === '') return null;
+  const n = Number(v);
+  if (!Number.isInteger(n) || n < 0 || n > 365) throw new HttpError(400, 'invalid', `Free days at ${stageName} must be a whole number from 0 to 365`);
+  return n;
+};
+// The stages a shipment has reached, from its saved rows: a stage with no row has no day yet.
+type StageRow = { item_id: number; stage: string; entered_on: string | null; free_days: number | null };
+function stageLogFor(r: Pick<ItemRow, 'stage'>, rows: StageRow[]): StageEntry[] {
+  const by = new Map(rows.map((x) => [x.stage, x]));
+  return STAGES.slice(0, Math.max(0, STAGES.indexOf(r.stage)) + 1)
+    .map((s) => ({ stage: s, enteredOn: by.get(s)?.entered_on ?? null, freeDays: by.get(s)?.free_days ?? null }));
+}
+const container = (v: unknown) => {
+  const s = text(v, 'Container number', { required: false, max: 20 }).toUpperCase().replace(/[\s-]/g, '');
+  if (s && !/^[A-Z]{4}\d{7}$/.test(s)) throw new HttpError(400, 'invalid', 'A container number is 4 letters and 7 digits, like MSKU1234567');
+  return s || null;
+};
+
+function itemRow(r: ItemRow, stageRows: StageRow[]) {
   return {
+    stageLog: stageLogFor(r, stageRows),
+    demurrageRate: rateOf(r.demurrage_rate, r.demurrage_currency), storageRate: rateOf(r.storage_rate, r.storage_currency),
     no: r.no, site: r.site, title: r.title, info: r.info, stage: r.stage, pct: r.pct,
-    startDate: r.start_date, finishDate: r.finish_date, eta: r.eta, charges: JSON.parse(r.charges || '[]'),
+    startDate: r.start_date, finishDate: r.finish_date, eta: r.eta, charges: chargeList(r.charges),
+    exitPlate: r.exit_plate, exitContainer: r.exit_container, exitTag: r.exit_tag,
     createdAt: r.created_at, updatedAt: r.updated_at
   };
 }
 function fileRow(f: FileRow | MessageFileRow): FileInfo {
-  return { id: f.id, name: f.name, type: f.type, size: f.size, at: f.created_at, viewable: !!VIEWABLE[f.type] };
+  const out: FileInfo = { id: f.id, name: f.name, type: f.type, size: f.size, at: f.created_at, viewable: !!VIEWABLE[f.type] };
+  if ('kind' in f && f.kind) out.kind = f.kind as DocKind;
+  return out;
 }
 function linkRow(l: LinkRow, people: PersonRow[]): ClientLink {
   return {
     id: l.id, label: l.label, token: l.token, code: `R-${l.code}`, status: linkStatus(l),
     createdAt: l.created_at, expiresAt: l.expires_at, revokedAt: l.revoked_at, lastUsedAt: l.last_used_at,
     people: people.filter((p) => p.link_id === l.id)
-      .map((p) => ({ id: p.id, email: p.email, code: `R-${p.code}`, createdAt: p.created_at, lastUsedAt: p.last_used_at }))
+      .map((p) => ({ id: p.id, email: p.email, code: `R-${p.code}`, createdAt: p.created_at, lastUsedAt: p.last_used_at, notify: !!p.notify }))
   };
 }
 // What one viewer may see of an event. The team sees everything, labelled by thread.
@@ -297,6 +351,9 @@ export function snapshot(db: DatabaseSync, projectId: number, role: Role, linkId
       (history[a.item_id!] ||= []).push(activityRow(a));
     }
   }
+  const stageRows: Record<number, StageRow[]> = {};
+  for (const x of all<StageRow>(db, `SELECT s.* FROM item_stages s JOIN items i ON i.id = s.item_id
+                                     WHERE i.project_id = ? AND i.deleted_at IS NULL`, projectId)) (stageRows[x.item_id] ||= []).push(x);
   // Every shipping line on the list, with or without shipments.
   const lines = projectLines(db, projectId);
   const sites = lines.map((l) => l.name);
@@ -308,7 +365,7 @@ export function snapshot(db: DatabaseSync, projectId: number, role: Role, linkId
     stages: STAGES,
     currencies: CURRENCIES,
     items: items.map((r): Item => ({
-      ...itemRow(r), unread: unread[r.no] || 0, events: byNo[r.no] || [], files: files[r.id] || [], feedback: feedback[r.no] || [],
+      ...itemRow(r, stageRows[r.id] || []), unread: unread[r.no] || 0, events: byNo[r.no] || [], files: files[r.id] || [], feedback: feedback[r.no] || [],
       ...(role === 'admin' ? { feedbackUnread: feedbackUnread[r.no] || 0, history: history[r.id] || [] } : {})
     })),
     chat: chatFor(db, projectId, role, linkId)
@@ -320,8 +377,9 @@ export function snapshot(db: DatabaseSync, projectId: number, role: Role, linkId
     out.activity = all<LoggedRow>(db, `SELECT a.*, i.title AS item_title, i.no AS item_no FROM activity a LEFT JOIN items i ON i.id = a.item_id
                                WHERE a.project_id = ? ORDER BY a.id DESC LIMIT 300`, projectId)
       .map((a) => ({ ...activityRow(a), item: a.item_id ? { no: a.item_no!, title: a.item_title ?? '' } : null }));
-    out.team = all<{ email: string; addedBy: string | null; addedAt: string }>(db,
-      'SELECT email, added_by AS addedBy, created_at AS addedAt FROM team_members WHERE project_id = ? ORDER BY email', projectId);
+    out.team = all<{ email: string; addedBy: string | null; addedAt: string; notify: number }>(db,
+      'SELECT email, added_by AS addedBy, created_at AS addedAt, notify FROM team_members WHERE project_id = ? ORDER BY email', projectId)
+      .map((m) => ({ ...m, notify: !!m.notify }));
     out.lines = lines.map((l) => ({ id: l.id, name: l.name, count: items.filter((i) => i.site === l.name).length }));
     const people = all<PersonRow>(db, `SELECT p.* FROM client_people p JOIN links l ON l.id = p.link_id
                                        WHERE l.project_id = ? ORDER BY p.email`, projectId);
@@ -392,9 +450,11 @@ export interface AppOptions {
   webDist?: string;
   filesDir?: string;
   secureCookies?: boolean;
+  // How long notice emails wait to be gathered into one per person. Default a minute.
+  noticeMailMs?: number;
 }
 
-export function createApp(db: DatabaseSync, { webDist, filesDir = mkdtempSync(join(tmpdir(), 'pm-files-')), secureCookies = process.env.COOKIE_SECURE === '1' }: AppOptions = {}) {
+export function createApp(db: DatabaseSync, { webDist, filesDir = mkdtempSync(join(tmpdir(), 'pm-files-')), secureCookies = process.env.COOKIE_SECURE === '1', noticeMailMs = 60 * 1000 }: AppOptions = {}) {
   mkdirSync(filesDir, { recursive: true });
   const cleanupExpiredItems = () => {
     try {
@@ -403,6 +463,11 @@ export function createApp(db: DatabaseSync, { webDist, filesDir = mkdtempSync(jo
       console.error('Could not permanently delete expired items', e);
     }
   };
+  // Progress follows the stage list, which can grow: bring every shipment's in line.
+  {
+    const fix = db.prepare('UPDATE items SET pct = ? WHERE stage = ? AND pct != ?');
+    for (const s of STAGES) fix.run(stagePct(s), s, stagePct(s));
+  }
   const itemCleanup = setInterval(cleanupExpiredItems, 1000);
   itemCleanup.unref();
   // The backup code: one the team reset to earlier (before email sign-in), else ADMIN_CODE.
@@ -778,9 +843,56 @@ export function createApp(db: DatabaseSync, { webDist, filesDir = mkdtempSync(jo
     unsent = [];
     for (const id of ids) {
       const n = one<NotificationRow>(db, `${NOTICE_SQL} AND n.id = ?`, id);
-      if (n) for (const st of inProject(n.project_id)) send(st, 'notification', noticeOf(n, false));
+      if (!n) continue;
+      for (const st of inProject(n.project_id)) send(st, 'notification', noticeOf(n, false));
+      queueMail(n);
     }
   };
+
+  // ---- notice emails ----
+  // By the kind of person: clients hear how shipments move (added, a new stage, finished);
+  // the team hears what needs acting on (a finish date close, free days running out).
+  // Each person's emails can be turned off. Notices wait noticeMailMs and then go out
+  // together, one email per person, so a spreadsheet upload sends one summary, not dozens.
+  const MAIL_TO: Record<NoticeKind, 'client' | 'team'> = { created: 'client', stage: 'client', finalized: 'client', due_soon: 'team', free_days: 'team' };
+  const mailBase = () => (process.env.BASE_URL || 'https://sas.raioperations.com').replace(/\/$/, '');
+  const mailQueue = new Map<string, { team: boolean; ids: Set<number> }>();
+  let mailTimer: ReturnType<typeof setTimeout> | null = null;
+  const recipientsFor = (projectId: number, who: 'client' | 'team') => (who === 'client'
+    ? all<{ email: string }>(db, `SELECT p.email FROM client_people p JOIN links l ON l.id = p.link_id
+                                  WHERE l.project_id = ? AND l.role = 'client' AND l.active = 1 AND p.notify = 1
+                                    AND (l.expires_at IS NULL OR l.expires_at > strftime('%Y-%m-%dT%H:%M:%fZ','now'))`, projectId)
+    : all<{ email: string }>(db, 'SELECT email FROM team_members WHERE project_id = ? AND notify = 1', projectId));
+  const queueMail = (n: NotificationRow) => {
+    if (!mailReady()) return;
+    const who = MAIL_TO[n.kind];
+    for (const { email } of recipientsFor(n.project_id, who)) {
+      const q = mailQueue.get(email) ?? { team: who === 'team', ids: new Set<number>() };
+      q.ids.add(n.id);
+      mailQueue.set(email, q);
+    }
+    if (mailQueue.size && !mailTimer) {
+      mailTimer = setTimeout(() => { void sendQueuedMail(); }, noticeMailMs);
+      mailTimer.unref();
+    }
+  };
+  const sendQueuedMail = async () => {
+    if (mailTimer) clearTimeout(mailTimer);
+    mailTimer = null;
+    const batch = [...mailQueue];
+    mailQueue.clear();
+    for (const [email, q] of batch) {
+      const notices = [...q.ids].map((id) => one<NotificationRow>(db, `${NOTICE_SQL} AND n.id = ?`, id)).filter((n): n is NotificationRow => !!n);
+      if (!notices.length) continue;
+      try {
+        await sendMail({ to: [email], ...noticesEmail(notices, mailBase(), q.team), category: 'shipment-updates' });
+      } catch (e) {
+        console.error('Could not email shipment updates to', email, e instanceof Error ? e.message : e);
+      }
+    }
+  };
+  // Tests send the queue at once instead of waiting.
+  app.locals.sendQueuedMail = sendQueuedMail;
   // Shipments due within DUE_DAYS that have not had a notice for that finish date. Runs
   // after every write and every 10 minutes, so a date that comes into range on its own
   // is caught too. A shipment already at the last stage is done, not due.
@@ -794,6 +906,27 @@ export function createApp(db: DatabaseSync, { webDist, filesDir = mkdtempSync(jo
       const when = days === 0 ? 'today' : days === 1 ? 'tomorrow' : `in ${days} days`;
       addNotice(it.project_id, it.id, 'due_soon', `Due ${when}, on ${shortDay(it.finish_date!)}. At ${stageAt(it.stage)}.`,
         `due:${it.id}:${it.finish_date}`);
+    }
+    sweepFreeDays(projectId);
+  };
+  // Free days at the stage a shipment is at: a notice when the last free day is today or
+  // tomorrow, and one when they have run out (demurrage and storage then add up daily).
+  const sweepFreeDays = (projectId: number | null) => {
+    const now = today();
+    type Row = ItemRow & { entered_on: string; free_days: number };
+    const rows = all<Row>(db, `SELECT i.*, s.entered_on, s.free_days FROM items i JOIN item_stages s ON s.item_id = i.id AND s.stage = i.stage
+                               WHERE i.deleted_at IS NULL AND s.entered_on IS NOT NULL AND s.free_days IS NOT NULL
+                               ${projectId === null ? '' : 'AND i.project_id = ?'}`, ...(projectId === null ? [] : [projectId]));
+    for (const it of rows) {
+      const [c] = stageClocks([{ stage: it.stage, enteredOn: it.entered_on, freeDays: it.free_days }], now);
+      if (c.left === null || c.left > 1) continue;
+      const lastFree = plusDays(it.entered_on, it.free_days - 1);
+      const key = `free:${it.id}:${it.stage}:${it.entered_on}:${it.free_days}`;
+      if (c.left < 0) {
+        addNotice(it.project_id, it.id, 'free_days', `Free days at ${it.stage} ran out on ${shortDay(lastFree)}. Demurrage and storage now add up each day.`, `${key}:over`);
+      } else {
+        addNotice(it.project_id, it.id, 'free_days', `Free days at ${it.stage} end ${c.left === 0 ? 'today' : 'tomorrow'}, ${shortDay(lastFree)}. Demurrage and storage start the day after.`, `${key}:ending`);
+      }
     }
   };
   const dueTimer = setInterval(() => {
@@ -1055,16 +1188,49 @@ export function createApp(db: DatabaseSync, { webDist, filesDir = mkdtempSync(jo
   // A shipment is an item: site = shipping line, title = consignment number (typed by
   // SAS, unique among live shipments), info = status update for the client.
   // No stage is skipped: a new shipment starts at stage 1, and an edit moves it at most
-  // one stage forward. Going back (to correct a mistake) is allowed.
-  type ShipmentFields = Pick<ItemRow, 'site' | 'title' | 'info' | 'stage' | 'pct' | 'start_date' | 'finish_date' | 'eta' | 'charges'>;
-  const shipment = (b: Record<string, unknown>, projectId: number, exceptId = 0, prevStage: string | null = null): ShipmentFields => {
+  // one stage forward. Going back (to correct a mistake) is allowed. A spreadsheet upload
+  // may put a shipment at any stage (anyStage), since it brings in work already under way.
+  type ShipmentCols = Pick<ItemRow, 'site' | 'title' | 'info' | 'stage' | 'pct' | 'start_date' | 'finish_date' | 'eta' | 'charges'
+    | 'exit_plate' | 'exit_container' | 'exit_tag' | 'demurrage_rate' | 'demurrage_currency' | 'storage_rate' | 'storage_currency'>;
+  interface Shipment { cols: ShipmentCols; log: StageEntry[] }
+  interface ShipmentOpts {
+    exceptId?: number;
+    prevStage?: string | null;
+    prevLog?: StageEntry[];
+    anyStage?: boolean;
+    // Shipping lines a spreadsheet adds, accepted before they are on the list.
+    newLines?: string[];
+  }
+  // The stages reached, each with its entry day and free days. What the save gives wins;
+  // otherwise what was saved before stays. The stage the shipment moves to in this save
+  // began today unless another day is given.
+  const stageLogOf = (v: unknown, st: string, prevStage: string | null, prevLog: StageEntry[]): StageEntry[] => {
+    if (v !== undefined && v !== null && !Array.isArray(v)) throw new HttpError(400, 'invalid', 'Stage days must be a list');
+    const given = new Map<string, Record<string, unknown>>();
+    for (const e of (v as Record<string, unknown>[] | undefined) || []) if (e && typeof e.stage === 'string') given.set(e.stage, e);
+    const kept = new Map(prevLog.map((e) => [e.stage, e]));
+    const reached = prevStage == null ? -1 : STAGES.indexOf(prevStage);
+    const to = STAGES.indexOf(st);
+    const now = darToday();
+    return STAGES.slice(0, to + 1).map((s, i) => {
+      const g = given.get(s);
+      const old = i > reached ? undefined : kept.get(s);
+      let enteredOn = g && 'enteredOn' in g ? day(g.enteredOn, `The day it entered ${s}`) : old?.enteredOn ?? null;
+      if (!enteredOn && i === to && i > reached) enteredOn = now;
+      if (enteredOn && enteredOn > now) throw new HttpError(400, 'invalid', `${s} cannot start after today`);
+      const freeDays = g && 'freeDays' in g ? freeDaysOf(g.freeDays, s) : old?.freeDays ?? null;
+      return { stage: s, enteredOn, freeDays };
+    });
+  };
+  const shipment = (b: Record<string, unknown>, projectId: number, o: ShipmentOpts = {}): Shipment => {
+    const { exceptId = 0, prevStage = null, prevLog = [], anyStage = false, newLines = [] } = o;
     const consignment = text(b.title, 'Consignment number', { max: 60 });
     const clash = db.prepare(`SELECT no FROM items WHERE project_id = ? AND deleted_at IS NULL AND id != ?
                               AND lower(title) = lower(?)`).get(projectId, exceptId, consignment);
     if (clash) throw new HttpError(409, 'duplicate', `Consignment ${consignment} is already on the tracker`);
     const st = stage(b.stage ?? STAGES[0]);
     const from = prevStage == null ? -1 : Math.max(0, STAGES.indexOf(prevStage));
-    if (STAGES.indexOf(st) > from + 1) {
+    if (!anyStage && STAGES.indexOf(st) > from + 1) {
       throw new HttpError(400, 'stage_skipped', prevStage == null
         ? `A new shipment starts at stage 1, ${STAGES[0]}`
         : `Finish stage ${from + 1}, ${STAGES[from]}, first: the next stage is ${STAGES[from + 1]}`);
@@ -1074,24 +1240,61 @@ export function createApp(db: DatabaseSync, { webDist, filesDir = mkdtempSync(jo
     if (start && finish && finish < start) throw new HttpError(400, 'invalid', 'The finish date is before the start date');
     const eta = day(b.eta, 'ETA');
     if (start && eta && eta < start) throw new HttpError(400, 'invalid', 'The ETA is before the start date');
+    const siteIn = text(b.site, 'Shipping line', { max: 120 });
+    const site = newLines.find((n) => n.toLowerCase() === siteIn.toLowerCase()) ?? lineName(projectId, siteIn);
+    const dem = rate(b.demurrageRate, 'demurrage');
+    const sto = rate(b.storageRate, 'storage');
     return {
-      site: lineName(projectId, b.site), title: consignment,
-      info: text(b.info, 'Status', { required: false }), stage: st, pct: stagePct(st),
-      start_date: start, finish_date: finish, eta, charges: JSON.stringify(charges(b.charges))
+      cols: {
+        site, title: consignment,
+        info: text(b.info, 'Status', { required: false }), stage: st, pct: stagePct(st),
+        start_date: start, finish_date: finish, eta, charges: JSON.stringify(charges(b.charges)),
+        // Kept when the stage moves back, so nothing typed is lost; shown at Port Exit.
+        exit_plate: plate(b.exitPlate), exit_container: container(b.exitContainer),
+        exit_tag: text(b.exitTag, 'Container tag', { required: false, max: 40 }) || null,
+        demurrage_rate: dem?.amount ?? null, demurrage_currency: dem?.currency ?? null,
+        storage_rate: sto?.amount ?? null, storage_currency: sto?.currency ?? null
+      },
+      log: stageLogOf(b.stageLog, st, prevStage, prevLog)
     };
   };
-
-  // One line per changed field, "Field: before → after", for the activity log.
-  type Field = keyof ShipmentFields;
-  const FIELD_LABELS: [Field, string][] = [['title', 'Consignment'], ['site', 'Shipping line'], ['stage', 'Stage'], ['info', 'Status'],
-    ['start_date', 'Start date'], ['finish_date', 'Finish date'], ['eta', 'ETA'], ['charges', 'Charges']];
-  const clip = (v: unknown) => { const s = String(v ?? '').replace(/\s+/g, ' ').trim(); return s ? (s.length > 80 ? `${s.slice(0, 79)}…` : s) : '—'; };
-  const chargeText = (json: string | null | undefined) => {
-    const list: { name: string; amount: number; currency: string }[] = JSON.parse(json || '[]');
-    return list.length ? list.map((c) => `${c.name} ${c.currency} ${Number(c.amount).toLocaleString('en-US')}`).join(', ') : '—';
+  const logOf = (it: ItemRow) => stageLogFor(it, all<StageRow>(db, 'SELECT * FROM item_stages WHERE item_id = ?', it.id));
+  const saveLog = (itemId: number, log: StageEntry[]) => {
+    db.prepare('DELETE FROM item_stages WHERE item_id = ?').run(itemId);
+    const ins = db.prepare('INSERT INTO item_stages (item_id, stage, entered_on, free_days) VALUES (?, ?, ?, ?)');
+    for (const e of log) ins.run(itemId, e.stage, e.enteredOn, e.freeDays);
   };
-  const shipmentChanges = (before: Partial<ShipmentFields>, after: ShipmentFields) => FIELD_LABELS
-    .filter(([k]) => String(before[k] ?? '') !== String(after[k] ?? ''))
+  // A saved shipment as a body the routes accept, for a spreadsheet row to update.
+  const bodyOf = (it: ItemRow, log: StageEntry[]): Record<string, unknown> => ({
+    site: it.site, title: it.title, info: it.info, stage: it.stage, startDate: it.start_date, finishDate: it.finish_date, eta: it.eta,
+    charges: chargeList(it.charges), exitPlate: it.exit_plate, exitContainer: it.exit_container, exitTag: it.exit_tag, stageLog: log,
+    demurrageRate: rateOf(it.demurrage_rate, it.demurrage_currency), storageRate: rateOf(it.storage_rate, it.storage_currency)
+  });
+
+  // What the history shows of a shipment: its fields, plus the free days and the two rates
+  // as text. Entry days are left out: they move on every stage change.
+  type View = Record<string, string | number | null>;
+  const rateText = (amount: number | null, currency: string | null) => (amount === null || !currency ? '' : `${currency} ${amount.toLocaleString('en-US')} a day`);
+  const viewOf = (c: ShipmentCols, log: StageEntry[]): View => ({
+    title: c.title, site: c.site, stage: c.stage, info: c.info, start_date: c.start_date, finish_date: c.finish_date, eta: c.eta, charges: c.charges,
+    exit_plate: c.exit_plate, exit_container: c.exit_container, exit_tag: c.exit_tag,
+    free_days: log.filter((e) => e.freeDays !== null).map((e) => `${e.stage} ${e.freeDays}`).join(', '),
+    demurrage: rateText(c.demurrage_rate, c.demurrage_currency), storage: rateText(c.storage_rate, c.storage_currency)
+  });
+  // One line per changed field, "Field: before → after", for the activity log.
+  const FIELD_LABELS: [string, string][] = [['title', 'Consignment'], ['site', 'Shipping line'], ['stage', 'Stage'], ['info', 'Status'],
+    ['start_date', 'Start date'], ['finish_date', 'Finish date'], ['eta', 'ETA'], ['charges', 'Charges'],
+    ['exit_plate', 'Plate number'], ['exit_container', 'Container number'], ['exit_tag', 'Container tag'],
+    ['free_days', 'Free days'], ['demurrage', 'Demurrage rate'], ['storage', 'Storage rate']];
+  const clip = (v: unknown) => { const s = String(v ?? '').replace(/\s+/g, ' ').trim(); return s ? (s.length > 80 ? `${s.slice(0, 79)}…` : s) : '—'; };
+  const chargeText = (json: string | number | null | undefined) => {
+    const list = chargeList(typeof json === 'string' ? json : null);
+    return list.length ? list.map((c) => `${c.name}${c.kind === 'line' ? ' (line)' : ''} ${c.currency} ${Number(c.amount).toLocaleString('en-US')}`).join(', ') : '—';
+  };
+  // Charges are compared as they read, so one saved before charge kinds existed is unchanged.
+  const shown = (v: View, k: string) => (k === 'charges' ? chargeText(v.charges) : String(v[k] ?? ''));
+  const shipmentChanges = (before: View, after: View) => FIELD_LABELS
+    .filter(([k]) => shown(before, k) !== shown(after, k))
     .map(([k, label]) => (k === 'charges'
       ? `${label}: ${clip(chargeText(before.charges))} → ${clip(chargeText(after.charges))}`
       : `${label}: ${clip(before[k])} → ${clip(after[k])}`));
@@ -1142,17 +1345,62 @@ export function createApp(db: DatabaseSync, { webDist, filesDir = mkdtempSync(jo
     log(req, 'Removed shipping line', line.name);
   }));
 
-  api.post('/items', only('admin'), handle((req) => {
+  // Adds a shipment and its first stage, with its notice. Returns its id.
+  const addShipment = (req: Request, s: Shipment) => {
     const next = num(db, 'SELECT COALESCE(MAX(no), 0) + 1 AS n FROM items WHERE project_id = ?', req.projectId);
     const now = new Date().toISOString();
-    const s = shipment(req.body, req.projectId);
-    const { lastInsertRowid } = db.prepare(`INSERT INTO items (project_id, no, site, title, info, stage, pct, start_date, finish_date, eta, charges, created_at, updated_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(
-      req.projectId, next, s.site, s.title, s.info, s.stage, s.pct, s.start_date, s.finish_date, s.eta, s.charges, now, now
+    const c = s.cols;
+    const { lastInsertRowid } = db.prepare(`INSERT INTO items (project_id, no, site, title, info, stage, pct, start_date, finish_date, eta, charges,
+                exit_plate, exit_container, exit_tag, demurrage_rate, demurrage_currency, storage_rate, storage_currency, created_at, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(
+      req.projectId, next, c.site, c.title, c.info, c.stage, c.pct, c.start_date, c.finish_date, c.eta, c.charges,
+      c.exit_plate, c.exit_container, c.exit_tag, c.demurrage_rate, c.demurrage_currency, c.storage_rate, c.storage_currency, now, now
     );
-    log(req, 'Added shipment', `${s.title} on ${s.site}, at ${s.stage}`, Number(lastInsertRowid));
-    addNotice(req.projectId, Number(lastInsertRowid), 'created', `New shipment on ${s.site}. Starts at ${stageAt(s.stage)}.`,
-      `created:${lastInsertRowid}`);
+    const id = Number(lastInsertRowid);
+    saveLog(id, s.log);
+    log(req, 'Added shipment', `${c.title} on ${c.site}, at ${c.stage}`, id);
+    addNotice(req.projectId, id, 'created', `New shipment on ${c.site}. Starts at ${stageAt(c.stage)}.`, `created:${id}`);
+    return id;
+  };
+
+  // Saves a change to a shipment. The log keeps each changed field, before and after; a
+  // save that changes nothing logs nothing. The editor saves as people type, so saves by
+  // the same person within 5 minutes of their last one fold into that entry: first value →
+  // latest value (gone if they undid it all).
+  const editShipment = (req: Request, it: ItemRow, s: Shipment) => {
+    const prevLog = logOf(it);
+    touch(it.id, s.cols);
+    saveLog(it.id, s.log);
+    const from = STAGES.indexOf(it.stage);
+    const to = STAGES.indexOf(s.cols.stage);
+    // Reaching the last stage is a notice every time it happens (a reset and a second finish count again).
+    if (s.cols.stage === LAST_STAGE && it.stage !== LAST_STAGE) {
+      addNotice(req.projectId, it.id, 'finalized', `Finalised: reached the last stage, ${LAST_STAGE}.`);
+    } else if (to > from) {
+      addNotice(req.projectId, it.id, 'stage', `Moved to ${stageAt(s.cols.stage)}.`, `stage:${it.id}:${s.cols.stage}:${s.log.at(-1)?.enteredOn ?? ''}`);
+    }
+    const after = viewOf(s.cols, s.log);
+    const last = one<ActivityRow>(db, 'SELECT * FROM activity WHERE item_id = ? ORDER BY id DESC LIMIT 1', it.id);
+    const fold = last && last.action === 'Edited shipment' && last.actor === (req.actor || 'unknown') && last.before_state
+      && Date.now() - Date.parse(last.created_at) < 5 * 60 * 1000;
+    if (last && fold) {
+      const changes = shipmentChanges(JSON.parse(last.before_state!), after);
+      if (changes.length) {
+        db.prepare("UPDATE activity SET detail = ?, created_at = strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id = ?").run(changes.join('\n'), last.id);
+      } else {
+        db.prepare('DELETE FROM activity WHERE id = ?').run(last.id);
+      }
+      return;
+    }
+    const before = viewOf(it, prevLog);
+    const changes = shipmentChanges(before, after);
+    if (!changes.length) return;
+    db.prepare('INSERT INTO activity (project_id, item_id, actor, action, detail, before_state) VALUES (?, ?, ?, ?, ?, ?)')
+      .run(req.projectId, it.id, req.actor || 'unknown', 'Edited shipment', changes.join('\n'), JSON.stringify(before));
+  };
+
+  api.post('/items', only('admin'), handle((req) => {
+    addShipment(req, shipment(req.body, req.projectId));
   }));
 
   api.delete('/items/:no', only('admin'), handle((req) => {
@@ -1173,35 +1421,103 @@ export function createApp(db: DatabaseSync, { webDist, filesDir = mkdtempSync(jo
   }));
 
   // Every field of a shipment can be corrected, the consignment number included.
-  // The log keeps each changed field, before and after; a save that changes nothing logs nothing.
-  // The editor saves as people type, so saves by the same person within 5 minutes of their
-  // last one fold into that entry: first value → latest value (gone if they undid it all).
   api.patch('/items/:no', only('admin'), handle((req) => {
     const it = findItem(req);
-    const next = shipment(req.body, req.projectId, it.id, it.stage);
-    touch(it.id, next);
-    // Reaching the last stage is a notice every time it happens (a reset and a second finish count again).
-    if (next.stage === LAST_STAGE && it.stage !== LAST_STAGE) {
-      addNotice(req.projectId, it.id, 'finalized', `Finalised: reached the last stage, ${LAST_STAGE}.`);
-    }
-    const last = one<ActivityRow>(db, 'SELECT * FROM activity WHERE item_id = ? ORDER BY id DESC LIMIT 1', it.id);
-    const fold = last && last.action === 'Edited shipment' && last.actor === (req.actor || 'unknown') && last.before_state
-      && Date.now() - Date.parse(last.created_at) < 5 * 60 * 1000;
-    if (last && fold) {
-      const changes = shipmentChanges(JSON.parse(last.before_state!), next);
-      if (changes.length) {
-        db.prepare("UPDATE activity SET detail = ?, created_at = strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id = ?").run(changes.join('\n'), last.id);
-      } else {
-        db.prepare('DELETE FROM activity WHERE id = ?').run(last.id);
-      }
-      return;
-    }
-    const changes = shipmentChanges(it, next);
-    if (!changes.length) return;
-    const before = Object.fromEntries(FIELD_LABELS.map(([k]) => [k, it[k]]));
-    db.prepare('INSERT INTO activity (project_id, item_id, actor, action, detail, before_state) VALUES (?, ?, ?, ?, ?, ?)')
-      .run(req.projectId, it.id, req.actor || 'unknown', 'Edited shipment', changes.join('\n'), JSON.stringify(before));
+    editShipment(req, it, shipment(req.body, req.projectId, { exceptId: it.id, prevStage: it.stage, prevLog: logOf(it) }));
   }));
+
+  // ---- spreadsheet upload ----
+  // The page reads the spreadsheet and sends its rows. Each row is a consignment: one already
+  // on the tracker is updated (empty cells keep what is there), a new one is added. First every
+  // row is checked and nothing is saved; with commit: true the good rows are saved together
+  // and rows with a problem are skipped. A shipping line not on the list is added to it.
+  const MAX_IMPORT = 1000;
+  const cell = (v: unknown) => (v === undefined || v === null ? '' : String(v).trim());
+  const plural = (n: number, one: string) => `${n} ${one}${n === 1 ? '' : 's'}`;
+  // A stage by its number ("5", "5. Receiving") or its name, in any case.
+  const importStage = (v: unknown, fallback: string) => {
+    const t = cell(v);
+    if (!t) return fallback;
+    const n = /^(\d{1,2})(?!\d)/.exec(t);
+    if (n && Number(n[1]) >= 1 && Number(n[1]) <= STAGES.length) return STAGES[Number(n[1]) - 1];
+    const hit = STAGES.find((x) => x.toLowerCase() === t.toLowerCase());
+    if (!hit) throw new HttpError(400, 'invalid', `No stage called “${t}”. Use its number, 1 to ${STAGES.length}.`);
+    return hit;
+  };
+  type Planned = ImportRow & { it?: ItemRow; s?: Shipment };
+  const planImport = (projectId: number, rows: unknown) => {
+    if (!Array.isArray(rows) || !rows.length) throw new HttpError(400, 'invalid', 'The spreadsheet has no shipments in it');
+    if (rows.length > MAX_IMPORT) throw new HttpError(400, 'invalid', `Upload up to ${MAX_IMPORT} shipments at a time`);
+    const lines = projectLines(db, projectId);
+    const newLines: string[] = [];
+    const seen = new Set<string>();
+    const plan = rows.map((r: Record<string, unknown> | null, i): Planned => {
+      const row = Number.isInteger(r?.row) ? Number(r!.row) : i + 2;
+      const title = cell(r?.title);
+      try {
+        if (!title) throw new HttpError(400, 'invalid', 'No consignment number');
+        if (seen.has(title.toLowerCase())) throw new HttpError(400, 'invalid', `${title} is on an earlier row too`);
+        seen.add(title.toLowerCase());
+        const it = one<ItemRow>(db, 'SELECT * FROM items WHERE project_id = ? AND deleted_at IS NULL AND lower(title) = lower(?)', projectId, title);
+        const prevLog = it ? logOf(it) : [];
+        const siteIn = cell(r?.site);
+        let newLine: string | null = null;
+        if (siteIn && siteIn.length <= 120 && !lines.some((l) => l.name.toLowerCase() === siteIn.toLowerCase())
+          && !newLines.some((n) => n.toLowerCase() === siteIn.toLowerCase())) {
+          newLines.push(siteIn);
+          newLine = siteIn;
+        }
+        const body: Record<string, unknown> = it ? bodyOf(it, prevLog) : { site: '', info: '' };
+        body.title = it ? it.title : title;
+        if (siteIn) body.site = siteIn;
+        if (!body.site) throw new HttpError(400, 'invalid', 'No shipping line');
+        if (cell(r?.info)) body.info = cell(r?.info);
+        body.stage = importStage(r?.stage, it ? it.stage : STAGES[0]);
+        for (const k of ['startDate', 'finishDate', 'eta']) if (cell(r?.[k])) body[k] = cell(r?.[k]);
+        const s = shipment(body, projectId, { exceptId: it?.id ?? 0, prevStage: it?.stage ?? null, prevLog, anyStage: true, newLines });
+        const changes = it ? shipmentChanges(viewOf(it, prevLog), viewOf(s.cols, s.log)) : [];
+        return { row, title: s.cols.title, action: it ? (changes.length ? 'update' : 'same') : 'add', changes, error: null, newLine, it, s };
+      } catch (e) {
+        if (!(e instanceof HttpError)) throw e;
+        return { row, title, action: 'error', changes: [], error: e.message.replace(/\.$/, ''), newLine: null };
+      }
+    });
+    // A new line counts only if a row that will be saved uses it.
+    const used = new Set(plan.filter((p) => p.action !== 'error').map((p) => p.s!.cols.site.toLowerCase()));
+    for (const p of plan) if (p.newLine && !used.has(p.newLine.toLowerCase())) p.newLine = null;
+    return { plan, newLines: newLines.filter((n) => used.has(n.toLowerCase())) };
+  };
+  const importRows = (plan: Planned[]): ImportRow[] => plan.map(({ row, title, action, changes, error, newLine }) => ({ row, title, action, changes, error, newLine }));
+  api.post('/items/import', only('admin'), (req, res, next) => {
+    try {
+      const commit = req.body?.commit === true;
+      const result = tx(db, (): ImportResult => {
+        const { plan, newLines } = planImport(req.projectId, req.body?.rows);
+        if (!commit) return { rows: importRows(plan) };
+        for (const name of newLines) {
+          db.prepare('INSERT INTO shipping_lines (project_id, name) VALUES (?, ?)').run(req.projectId, name);
+          log(req, 'Added shipping line', `${name} (from a spreadsheet)`);
+        }
+        let added = 0;
+        let updated = 0;
+        for (const p of plan) {
+          if (p.action === 'add') { addShipment(req, p.s!); added++; }
+          if (p.action === 'update') { editShipment(req, p.it!, p.s!); updated++; }
+        }
+        const skipped = plan.filter((p) => p.action === 'error').length;
+        log(req, 'Uploaded a spreadsheet', `${plural(added, 'shipment')} added, ${updated} updated${skipped ? `, ${skipped} rows skipped` : ''}`);
+        sweepDue(req.projectId);
+        return { rows: importRows(plan), imported: { added, updated, skipped } };
+      });
+      if (!commit) return void res.json(result);
+      flushNotices();
+      notify(req.projectId);
+      res.json({ ...snapshot(db, req.projectId, req.role, req.linkId), import: result } satisfies Snapshot);
+    } catch (e) {
+      unsent = [];
+      next(e);
+    }
+  });
 
   // ---- files ----
   // The SAS team attaches documents to a shipment; the client can open or download them.
@@ -1217,6 +1533,11 @@ export function createApp(db: DatabaseSync, { webDist, filesDir = mkdtempSync(jo
     const type = /^[a-z0-9.+-]+\/[a-z0-9.+-]+$/.test(declared) ? declared : 'application/octet-stream';
     return { name, type, body };
   };
+  const DOC_LABELS: Record<string, string> = { bl: 'Bill of Lading', shipping: 'Shipping Documents' };
+  const docKind = (v: unknown) => {
+    if (typeof v !== 'string' || !DOC_KINDS.includes(v)) throw new HttpError(400, 'invalid', 'Pick Bill of Lading or Shipping Documents');
+    return v;
+  };
   const saveUpload: RequestHandler = (req, res, next) => {
     let stored: string | null = null;
     try {
@@ -1224,11 +1545,12 @@ export function createApp(db: DatabaseSync, { webDist, filesDir = mkdtempSync(jo
       const { name, type, body } = rawFile(req);
       const count = num(db, 'SELECT COUNT(*) AS n FROM files WHERE item_id = ? AND feedback_id IS NULL', it.id);
       if (count >= MAX_FILES) throw new HttpError(409, 'too_many_files', `A shipment can hold ${MAX_FILES} files. Remove one first.`);
+      const kind = docKind(req.get('x-file-kind') || 'shipping');
       stored = randomBytes(16).toString('hex');
       writeFileSync(join(filesDir, stored), body);
-      db.prepare('INSERT INTO files (item_id, name, type, size, stored) VALUES (?, ?, ?, ?, ?)').run(it.id, name, type, body.length, stored);
+      db.prepare('INSERT INTO files (item_id, name, type, size, stored, kind) VALUES (?, ?, ?, ?, ?, ?)').run(it.id, name, type, body.length, stored, kind);
       markItemUpdated(it.id);
-      log(req, 'Attached file', name, it.id);
+      log(req, 'Attached file', `${name} (${DOC_LABELS[kind]})`, it.id);
       stored = null;
       notify(req.projectId);
       respond(req, res);
@@ -1307,6 +1629,24 @@ export function createApp(db: DatabaseSync, { webDist, filesDir = mkdtempSync(jo
     }
     return f;
   };
+
+  // Moves a document to the other kind, when it went up under the wrong one.
+  api.patch('/items/:no/files/:id', only('admin'), (req, res, next) => {
+    try {
+      const f = findFile(req);
+      if (f.no !== Number(req.params.no) || f.feedback_id) throw new HttpError(404, 'not_found', 'File not found');
+      const kind = docKind(req.body?.kind);
+      if (kind !== f.kind) {
+        db.prepare('UPDATE files SET kind = ? WHERE id = ?').run(kind, f.id);
+        markItemUpdated(f.item_id);
+        log(req, 'Moved file', `${f.name} to ${DOC_LABELS[kind]}`, f.item_id);
+        notify(req.projectId);
+      }
+      respond(req, res);
+    } catch (e) {
+      next(e);
+    }
+  });
 
   api.delete('/items/:no/files/:id', only('admin'), (req, res, next) => {
     try {
@@ -1418,6 +1758,14 @@ export function createApp(db: DatabaseSync, { webDist, filesDir = mkdtempSync(jo
     if (!p) throw new HttpError(404, 'not_found', 'That person is no longer on this client.');
     return p;
   };
+  // Turns one person's shipment update emails on or off.
+  api.post('/links/:id/people/:pid/notify', only('admin'), handle((req) => {
+    const l = findLink(req);
+    const p = findPerson(req, l);
+    const on = req.body?.on === true;
+    db.prepare('UPDATE client_people SET notify = ? WHERE id = ?').run(on ? 1 : 0, p.id);
+    log(req, on ? 'Turned on update emails' : 'Turned off update emails', `${l.label}: ${p.email}`);
+  }));
   api.post('/links/:id/people/:pid/remove', only('admin'), handle((req) => {
     const l = findLink(req);
     const p = findPerson(req, l);
@@ -1523,6 +1871,15 @@ export function createApp(db: DatabaseSync, { webDist, filesDir = mkdtempSync(jo
       next(e);
     }
   });
+
+  // Turns a team member's alert emails on or off.
+  api.post('/team/notify', only('admin'), handle((req) => {
+    const email = cleanEmail(req.body.email);
+    const on = req.body?.on === true;
+    const r = db.prepare('UPDATE team_members SET notify = ? WHERE project_id = ? AND email = ?').run(on ? 1 : 0, req.projectId, email);
+    if (!r.changes) throw new HttpError(404, 'not_found', `${email || 'That email'} is not on the team.`);
+    log(req, on ? 'Turned on alert emails' : 'Turned off alert emails', email);
+  }));
 
   // Removing someone signs them out everywhere at once. Nobody removes themselves, so
   // the list cannot be emptied from inside (the backup code still works if it were).

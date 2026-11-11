@@ -46,6 +46,28 @@ const day = (iso: string) => new Date(iso).toLocaleDateString('en-GB', { day: 'n
 // The words of one email, as plain text and simple HTML.
 type Message = Pick<Mail, 'subject' | 'text' | 'html'>;
 
+// Shipment updates for one person, gathered into one email: each line is a shipment and
+// what happened to it. `forTeam` changes the lead (alerts) and the closing line.
+export interface NoticeLine { title: string; site: string; text: string }
+export function noticesEmail(lines: NoticeLine[], url: string, forTeam: boolean): Message {
+  const one = lines.length === 1;
+  const subject = one ? `${lines[0].title}: ${lines[0].text.replace(/\.$/, '')}` : `${lines.length} shipment updates from SAS Logistics`;
+  const lead = forTeam ? (one ? 'A shipment needs your attention:' : 'These shipments need your attention:') : (one ? 'An update on your shipment:' : 'Updates on your shipments:');
+  const foot = forTeam ? 'You get these as a member of the SAS team. A colleague can turn them off for you under Team.'
+    : 'You get these from SAS Logistics. To stop them, ask SAS Logistics.';
+  const text = [lead, '', ...lines.map((l) => `• ${l.title} (${l.site}): ${l.text}`), '', `Open the tracker: ${url}`, '', foot].join('\n');
+  const html = `<div style="font-family:Arial,Helvetica,sans-serif;font-size:15px;line-height:1.5;color:#1a1a1a;max-width:560px">
+<p>${esc(lead)}</p>
+<table style="border-collapse:collapse;width:100%;font-size:14px">${lines.map((l) => `
+<tr><td style="padding:8px 12px 8px 0;border-bottom:1px solid #e6e6e6;vertical-align:top;white-space:nowrap"><strong style="font-family:Consolas,monospace">${esc(l.title)}</strong><br><span style="color:#666;font-size:12px">${esc(l.site)}</span></td>
+<td style="padding:8px 0;border-bottom:1px solid #e6e6e6;vertical-align:top">${esc(l.text)}</td></tr>`).join('')}
+</table>
+<p style="margin-top:18px"><a href="${esc(url)}" style="display:inline-block;padding:10px 18px;background:#c8102e;color:#fff;text-decoration:none;border-radius:4px;font-weight:600">Open the tracker</a></p>
+<p style="font-size:13px;color:#555">${esc(foot)}</p>
+</div>`;
+  return { subject, text, html };
+}
+
 // A team member's own code: in the invite when they join, or when they ask for a new one.
 // It keeps working until they ask again, so they can save it in a password manager.
 export function teamCodeEmail(code: string, url: string, invitedBy?: string | null): Message {

@@ -285,6 +285,12 @@ export function ClientLinks({ links, mail, act, onClose }: ClientLinksProps) {
                                           <button type="button" className="cl-q" data-state={copied === `p${p.id}` ? 'success' : undefined} onClick={() => copyPerson(p)}
                                             aria-label={`Copy ${p.email}'s code`} title="Copy code">{copied === `p${p.id}` ? Icon.check(16) : Icon.copy(16)}</button>
                                         )}
+                                        <label className="mail-toggle" title="Emails when a shipment is added, moves to a new stage or finishes">
+                                          <input type="checkbox" checked={p.notify} disabled={busy}
+                                            onChange={() => run({ path: `/links/${l.id}/people/${p.id}/notify`, body: { on: !p.notify } },
+                                              p.notify ? `${p.email} will no longer get update emails.` : `${p.email} will get update emails.`)} />
+                                          Updates
+                                        </label>
                                         {!off && <button type="button" className="btn-link" onClick={() => setPersonAsk({ id: p.id, what: 'code' })}>New code</button>}
                                         <button type="button" className="btn-link cl-revoke" onClick={() => setPersonAsk({ id: p.id, what: 'remove' })}>Remove</button>
                                       </span>

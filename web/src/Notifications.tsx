@@ -31,7 +31,9 @@ export function useOpenShipment(open: (no: number) => void) {
 const KIND: Record<NoticeKind, { icon: () => JSX.Element; label: string }> = {
   created: { icon: () => Icon.box(16), label: 'New shipment' },
   due_soon: { icon: () => Icon.clock(16), label: 'Due soon' },
-  finalized: { icon: () => Icon.flag(16), label: 'Finalised' }
+  finalized: { icon: () => Icon.flag(16), label: 'Finalised' },
+  stage: { icon: () => Icon.chevronRight(16), label: 'New stage' },
+  free_days: { icon: () => Icon.clock(16), label: 'Free days' }
 };
 // Rows of a first opening that fade in one after another; the rest arrive at once.
 const STAGGER_MAX = 8;

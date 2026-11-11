@@ -2,12 +2,12 @@ import { useEffect, useState } from 'react';
 import { ChatDock } from './Chat';
 import { NoticeBell, useOpenShipment } from './Notifications';
 import { useMarkRead } from './api';
-import { plural, lineStats, dateLong, dateTimeLong, PHASES, phaseOf, isOverdue, moneyList, stepLabel, dateRange, etaLabel } from './model';
+import { plural, lineStats, dateLong, dateTimeLong, PHASES, phaseOf, isOverdue, moneyList, stepLabel, dateRange, etaLabel, DOC_KINDS, docKindOf } from './model';
 import type { ReactNode } from 'react';
 import type { FileInfo, Item, Snapshot } from '../../shared/api';
 import type { PhaseKey } from './model';
 import type { Toast } from './ui';
-import { Header, Footer, LogoutButton, Overview, Bar, SiteFilterPill, ShipmentRow, FileList, FileViewer, Icon, Brand, useSiteFilter, useCollapsed, GroupHead, FoldAll, useToast, useMedia, PhaseTag, StageTimeline, ChargesTable, ShipmentFacts, Empty, useStageFilter } from './ui';
+import { Header, Footer, LogoutButton, Overview, Bar, SiteFilterPill, ShipmentRow, FileList, FileViewer, Icon, Brand, useSiteFilter, useCollapsed, GroupHead, FoldAll, useToast, useMedia, PhaseTag, StageTimeline, ChargesTable, FeesTable, ShipmentFacts, Empty, useStageFilter, useCostFilter } from './ui';
 
 // RAI's view: read-only. Shipments by shipping line, the stage each one is at, its dates,
 // the taxes and charges due, and SAS's documents. Questions go to SAS in Messages.
@@ -23,12 +23,13 @@ function usePhaseTabs(data: Snapshot) {
   const [tab, setTabRaw] = useState<Tab>('all');
   const stages = data.stages;
   const stage = useStageFilter(() => setTabRaw('all'));
+  const cost = useCostFilter();
   const setTab = (k: Tab) => { setTabRaw(k); stage.clear(); };
-  const match = (i: Item) => stage.match(i) && (tab === 'all' || (tab === 'overdue' ? isOverdue(stages, i) : phaseOf(stages, i).key === tab));
+  const match = (i: Item) => stage.match(i) && cost.match(i) && (tab === 'all' || (tab === 'overdue' ? isOverdue(stages, i) : phaseOf(stages, i).key === tab));
   const count = (k: Tab) => data.items.filter((i) => k === 'all' || (k === 'overdue' ? isOverdue(stages, i) : phaseOf(stages, i).key === k)).length;
   const all: [Tab, string][] = [['all', 'All shipments'], ...PHASES.map((p): [Tab, string] => [p.key, p.label]), ['overdue', 'Overdue']];
   const tabs = all.filter(([k]) => k !== 'overdue' || count(k) > 0);
-  return { tab: stage.stage ? null : tab, setTab, match, count, tabs, stage };
+  return { tab: stage.stage ? null : tab, setTab, match, count, tabs, stage, cost };
 }
 
 function ClientDesktop({ data }: { data: Snapshot }) {
@@ -61,7 +62,7 @@ function ClientDesktop({ data }: { data: Snapshot }) {
           <img className="hero-mascot" src="/up.webp" alt="" aria-hidden="true" />
         </section>
 
-        <Overview items={data.items} stages={stages} sites={data.sites} filter={filter} stageFilter={t.stage} />
+        <Overview items={data.items} stages={stages} sites={data.sites} filter={filter} stageFilter={t.stage} costFilter={t.cost} />
 
         <div className="tabbar">
           <div className="tabs" role="tablist" aria-label="Filter by phase">
@@ -110,6 +111,7 @@ function ClientDesktop({ data }: { data: Snapshot }) {
   );
 }
 
+// Bills of lading first, then the other shipping documents.
 function Documents({ item, phone }: { item: Item; phone?: boolean }) {
   const [viewing, setViewing] = useState<FileInfo | null>(null);
   if (!item.files.length) return null;
@@ -119,7 +121,15 @@ function Documents({ item, phone }: { item: Item; phone?: boolean }) {
         <h3 id={`files-${item.no}`}>Documents</h3>
         <span className="num small muted">{plural(item.files.length, 'file')}</span>
       </div>
-      <FileList files={item.files} onOpen={setViewing} />
+      {DOC_KINDS.map(({ kind, label }) => {
+        const list = item.files.filter((f) => docKindOf(f) === kind);
+        return list.length > 0 && (
+          <div key={kind} className="doc-group">
+            <h4 className="doc-group-title">{label}</h4>
+            <FileList files={list} onOpen={setViewing} />
+          </div>
+        );
+      })}
       {viewing && <FileViewer file={viewing} files={item.files.filter((f) => f.viewable)} onClose={() => setViewing(null)} />}
     </section>
   );
@@ -141,6 +151,10 @@ function ShipmentBody({ item, stages, phone }: { item: Item; stages: string[]; p
       <section className="detail-sec" aria-labelledby={`ch-${item.no}`}>
         <div className="review-sec-head"><h3 id={`ch-${item.no}`}>Taxes and charges due</h3></div>
         <ChargesTable charges={item.charges} />
+      </section>
+      <section className="detail-sec" aria-labelledby={`fd-${item.no}`}>
+        <div className="review-sec-head"><h3 id={`fd-${item.no}`}>Free days, demurrage and storage</h3></div>
+        <FeesTable it={item} />
       </section>
       <Documents item={item} phone={phone} />
     </>
@@ -198,7 +212,7 @@ function ClientPhone({ data }: { data: Snapshot }) {
       <div className="m-body">
         <div className="eyebrow">Shipment tracker</div>
         <h1 className="decide-title" style={{ marginTop: 4 }}>Your shipments</h1>
-        <Overview items={data.items} stages={stages} sites={data.sites} filter={filter} stageFilter={t.stage} phone />
+        <Overview items={data.items} stages={stages} sites={data.sites} filter={filter} stageFilter={t.stage} costFilter={t.cost} phone />
 
         <div className="m-seg m-seg-scroll" role="tablist" aria-label="Filter by phase">
           {t.tabs.map(([k, label]) => (

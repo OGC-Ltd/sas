@@ -4,7 +4,9 @@ import { useLogout, fileUrl } from './api';
 import { Icon, svg } from './icons';
 import { NoticeBell } from './Notifications';
 import type { UploadFailure, UploadProgress } from './api';
-import { plural, overview, lineStats, when, phaseOf, stageIndex, stepLabel, isOverdue, chargeTotals, money, moneyList, dateRange, day, etaLabel } from './model';
+import { plural, overview, lineStats, when, phaseOf, stageIndex, stepLabel, isOverdue, chargeTotals, money, moneyList, dateRange, day, dayShort, etaLabel, CHARGE_KINDS, COSTS, costOf, costTotals } from './model';
+import type { CostKey } from './model';
+import { darToday, fees } from '../../shared/fees';
 import type { Charge, FileInfo, Item, PresenceState } from '../../shared/api';
 
 export { Icon } from './icons';
@@ -173,6 +175,44 @@ export function useStageFilter(onPick?: () => void) {
 }
 export type StageFilter = ReturnType<typeof useStageFilter>;
 
+// One cost picked on the cost tiles (or none): only shipments with that cost show.
+export function useCostFilter() {
+  const [cost, setCost] = useState<CostKey | null>(null);
+  return {
+    cost,
+    toggle: (k: CostKey) => setCost((cur) => (cur === k ? null : k)),
+    clear: () => setCost(null),
+    match: (i: Item) => !cost || costOf(i, cost).length > 0,
+    label: COSTS.find((c) => c.key === cost)?.label ?? null
+  };
+}
+export type CostFilter = ReturnType<typeof useCostFilter>;
+
+// The four totals across every shipment. Picking one shows only the shipments that carry it.
+function CostTiles({ items, costFilter }: { items: Item[]; costFilter?: CostFilter }) {
+  const today = darToday();
+  return (
+    <div className="cost-tiles" role={costFilter ? 'group' : undefined} aria-label="Totals due">
+      {COSTS.map((c) => {
+        const totals = costTotals(items, c.key, today);
+        const n = items.filter((i) => costOf(i, c.key, today).length > 0).length;
+        const on = costFilter?.cost === c.key;
+        const body = (
+          <>
+            <span className="cost-tile-label">{c.label}{on && <span className="cost-tile-on">{Icon.check(12)} Showing</span>}</span>
+            <span className="cost-tile-value num">{totals.length ? totals.map(([cur, v]) => <span key={cur}>{money(v, cur)}</span>) : <span className="muted">—</span>}</span>
+            <span className="small muted">{n ? `On ${plural(n, 'shipment')}` : 'None yet'} · {c.note}</span>
+          </>
+        );
+        return costFilter
+          ? <button key={c.key} type="button" className="card cost-tile" aria-pressed={on} disabled={!n && !on} onClick={() => costFilter.toggle(c.key)}
+              title={on ? 'Show every shipment again' : `Show only shipments with ${c.label.toLowerCase()}`}>{body}</button>
+          : <div key={c.key} className="card cost-tile">{body}</div>;
+      })}
+    </div>
+  );
+}
+
 interface StageStripProps {
   stages: string[];
   items: Item[];
@@ -243,18 +283,19 @@ interface OverviewProps {
   sites: string[];
   filter: SiteFilter;
   stageFilter?: StageFilter;
+  costFilter?: CostFilter;
   // The team's "Add or edit lines"; RAI has none.
   onManageLines?: () => void;
   phone?: boolean;
 }
 
-export function Overview({ items, stages, sites, filter, stageFilter, onManageLines, phone = false }: OverviewProps) {
+export function Overview({ items, stages, sites, filter, stageFilter, costFilter, onManageLines, phone = false }: OverviewProps) {
   const ov = overview(stages, items);
   const cards = lineStats(items, sites);
-  const due = chargeTotals(items);
   return (
     <section aria-labelledby="ov-title" className="ov-wrap">
       <h2 id="ov-title" className="section-title">Where every shipment stands</h2>
+      <CostTiles items={items} costFilter={costFilter} />
       <div className="ov">
         <div className="card tile tile-total">
           <div className="tile-label"><span>Shipments tracked</span></div>
@@ -272,7 +313,7 @@ export function Overview({ items, stages, sites, filter, stageFilter, onManageLi
       <div className="card status-card">
         <div className="status-card-head">
           <span style={{ fontWeight: 600 }}>Shipments by phase</span>
-          <span className="muted">Taxes and charges due: <b className="num ink">{moneyList(due)}</b></span>
+          {ov.overdue > 0 && <span className="muted">{plural(ov.overdue, 'shipment')} past the finish date</span>}
         </div>
         <div className="stack" role="img" aria-label={'Shipments by phase: ' + ov.segs.map((s) => `${s.label} ${s.count}`).join(', ')}>
           {ov.segs.map((s) => <span key={s.key} title={`${s.label}: ${s.count} of ${ov.total}`} style={{ flex: `${s.count} 1 0`, background: s.color }} />)}
@@ -334,19 +375,60 @@ export function StageTimeline({ stages, it }: { stages: string[]; it: Pick<Item,
   );
 }
 
-// Charges due on one shipment, with totals per currency. Information only.
+// Charges due on one shipment: taxes and duties, then the shipping line's charges, each
+// with its own totals per currency. Information only.
 export function ChargesTable({ charges }: { charges: Charge[] }) {
   if (!charges.length) return <p className="muted small">No taxes or charges recorded.</p>;
-  const totals = chargeTotals([{ charges }]);
   return (
-    <table className="charges">
-      <tbody>
-        {charges.map((c, i) => <tr key={i}><td>{c.name}</td><td className="num">{money(c.amount, c.currency)}</td></tr>)}
-      </tbody>
-      <tfoot>
-        {totals.map(([cur, n]) => <tr key={cur}><th scope="row">Total {cur}</th><td className="num">{money(n, cur)}</td></tr>)}
-      </tfoot>
-    </table>
+    <>
+      {CHARGE_KINDS.map(({ kind, label }) => {
+        const list = charges.filter((c) => c.kind === kind);
+        if (!list.length) return null;
+        return (
+          <table key={kind} className="charges">
+            <caption className="charges-cap">{label}</caption>
+            <tbody>
+              {list.map((c, i) => <tr key={i}><td>{c.name}</td><td className="num">{money(c.amount, c.currency)}</td></tr>)}
+            </tbody>
+            <tfoot>
+              {chargeTotals([{ charges: list }]).map(([cur, n]) => <tr key={cur}><th scope="row">Total {cur}</th><td className="num">{money(n, cur)}</td></tr>)}
+            </tfoot>
+          </table>
+        );
+      })}
+    </>
+  );
+}
+
+// Free days at each stage and what running past them costs, worked out for today.
+// Read-only: the team edits the same numbers in the shipment form.
+export function FeesTable({ it }: { it: Pick<Item, 'stageLog' | 'demurrageRate' | 'storageRate'> }) {
+  const f = fees(it, darToday());
+  const rows = f.clocks.filter((c) => c.freeDays !== null);
+  if (!rows.length && !it.demurrageRate && !it.storageRate) return <p className="muted small">No free days or daily rates recorded.</p>;
+  return (
+    <>
+      {rows.length > 0 && (
+        <table className="charges fees">
+          <thead><tr><th scope="col">Stage</th><th scope="col" className="num">Days</th><th scope="col" className="num">Free</th><th scope="col" className="num">Over</th></tr></thead>
+          <tbody>
+            {rows.map((c) => (
+              <tr key={c.stage}>
+                <td>{c.stage}<span className="fees-from">{c.enteredOn ? `From ${dayShort(c.enteredOn)}${c.leftOn ? ` to ${dayShort(c.leftOn)}` : ', still there'}` : 'Start day not recorded'}</span></td>
+                <td className="num">{c.daysUsed ?? '—'}</td>
+                <td className="num">{c.freeDays}</td>
+                <td className={`num${c.daysOver ? ' fees-over' : ''}`}>{c.daysOver || (c.left !== null && c.left <= 1 && !c.leftOn ? (c.left === 0 ? 'Last day' : '1 left') : '—')}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      )}
+      <dl className="fees-sum">
+        <div><dt>Days past free days</dt><dd className="num">{f.daysOver}</dd></div>
+        <div><dt>Demurrage{it.demurrageRate ? ` · ${money(it.demurrageRate.amount, it.demurrageRate.currency)} a day` : ''}</dt><dd className="num">{f.demurrage ? money(f.demurrage.amount, f.demurrage.currency) : 'No rate'}</dd></div>
+        <div><dt>Storage{it.storageRate ? ` · ${money(it.storageRate.amount, it.storageRate.currency)} a day` : ''}</dt><dd className="num">{f.storage ? money(f.storage.amount, f.storage.currency) : 'No rate'}</dd></div>
+      </dl>
+    </>
   );
 }
 
@@ -358,6 +440,12 @@ export function ShipmentFacts({ stages, it }: { stages: string[]; it: Item }) {
       <div><dt>Start date</dt><dd>{day(it.startDate)}</dd></div>
       <div><dt>Finish date</dt><dd>{day(it.finishDate)}{isOverdue(stages, it) && <span className="overdue-note"> · overdue</span>}</dd></div>
       <div><dt>ETA</dt><dd className="ink" style={{ fontWeight: 600 }}>{day(it.eta)}</dd></div>
+      {(it.exitPlate || it.exitContainer || it.exitTag) && (
+        <>
+          <div><dt>Truck plate</dt><dd className="mono-field">{it.exitPlate || '—'}</dd></div>
+          <div><dt>Container</dt><dd className="mono-field">{it.exitContainer || '—'}{it.exitTag ? ` · tag ${it.exitTag}` : ''}</dd></div>
+        </>
+      )}
     </dl>
   );
 }
@@ -569,11 +657,14 @@ interface FileRowProps {
   onRemove?: () => void;
   removeBusy?: boolean;
   removeDisabled?: boolean;
+  // The team only: move it to the other kind of document ("Move to Bill of Lading").
+  onMove?: () => void;
+  moveLabel?: string;
 }
 
 // One row: thumbnail, name and meta, then Preview (when the browser can show it),
 // Download, and for the team Remove. The name opens the same thing Preview does.
-function FileRow({ file, thumb, meta, canPreview, onPreview, downloadHref, onRemove, removeBusy, removeDisabled }: FileRowProps) {
+function FileRow({ file, thumb, meta, canPreview, onPreview, downloadHref, onRemove, removeBusy, removeDisabled, onMove, moveLabel }: FileRowProps) {
   const label = canPreview ? meta : downloadHref ? `${meta} · no preview, download to open` : `${meta} · no preview for this type`;
   return (
     <li className="file-row">
@@ -587,6 +678,9 @@ function FileRow({ file, thumb, meta, canPreview, onPreview, downloadHref, onRem
         <button type="button" className="file-preview" onClick={onPreview} aria-label={`Preview ${file.name}`}>{Icon.eye(16)}<span>Preview</span></button>
       )}
       {downloadHref && <a className="file-act" href={downloadHref} download={file.name} aria-label={`Download ${file.name}`} title="Download">{Icon.download(16)}</a>}
+      {onMove && (
+        <button type="button" className="file-act" onClick={onMove} disabled={removeDisabled || removeBusy} aria-label={`${moveLabel}: ${file.name}`} title={moveLabel}>{Icon.swap(16)}</button>
+      )}
       {onRemove && (
         <button type="button" className="file-act file-remove" onClick={onRemove} disabled={removeDisabled || removeBusy} aria-busy={removeBusy} aria-label={`Remove ${file.name}`} title="Remove">{Icon.close(16)}</button>
       )}
@@ -599,13 +693,15 @@ interface FileListProps {
   onOpen: (file: FileInfo) => void;
   // The team only.
   onRemove?: (file: FileInfo) => void;
-  // The id of the file being removed.
+  // The id of the file being removed (or moved).
   removing?: number | null;
+  onMove?: (file: FileInfo) => void;
+  moveLabel?: string;
 }
 
 // The files on an item. Viewable ones preview in the viewer; the rest download. The
 // team also gets a remove control per row.
-export function FileList({ files, onOpen, onRemove, removing }: FileListProps) {
+export function FileList({ files, onOpen, onRemove, removing, onMove, moveLabel }: FileListProps) {
   if (!files.length) return null;
   return (
     <ul className="files">
@@ -615,7 +711,8 @@ export function FileList({ files, onOpen, onRemove, removing }: FileListProps) {
           meta={`${fileSize(f.size)} · ${dateShort(f.at)}`}
           canPreview={f.viewable} onPreview={() => onOpen(f)}
           downloadHref={fileUrl(f, true)}
-          onRemove={onRemove && (() => onRemove(f))} removeBusy={removing === f.id} />
+          onRemove={onRemove && (() => onRemove(f))} removeBusy={removing === f.id}
+          onMove={onMove && (() => onMove(f))} moveLabel={moveLabel} />
       ))}
     </ul>
   );

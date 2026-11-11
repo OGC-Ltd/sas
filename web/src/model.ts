@@ -1,6 +1,7 @@
 // Derivations shared by the RAI (client) and SAS (team) views. Both read the same snapshot.
 // A shipment is an item: site = shipping line, title = consignment number, info = status.
-import type { Charge, Item } from '../../shared/api';
+import type { Charge, ChargeKind, DocKind, Item, Rate } from '../../shared/api';
+import { darToday, fees } from '../../shared/fees';
 
 export const pad2 = (n: number) => String(n).padStart(2, '0');
 export const plural = (n: number, one: string, many = one + 's') => `${n} ${n === 1 ? one : many}`;
@@ -17,12 +18,12 @@ export interface Phase {
   color: string;
 }
 
-// The 13 stages fall into four phases, used for the overview tiles, the status bar and the tabs.
+// The 14 stages fall into four phases, used for the overview tiles, the status bar and the tabs.
 export const PHASES: Phase[] = [
   { key: 'origin', label: 'At origin', note: 'Loading, export clearance, departure', from: 0, to: 2, color: 'var(--ph-origin)' },
   { key: 'transit', label: 'On the water', note: 'Ocean transit', from: 3, to: 3, color: 'var(--ph-transit)' },
-  { key: 'clearance', label: 'Port & customs', note: 'Receiving to delivery order', from: 4, to: 11, color: 'var(--ph-clearance)' },
-  { key: 'exit', label: 'Final exit', note: 'Leaving port for destination', from: 12, to: 12, color: 'var(--ph-exit)' }
+  { key: 'clearance', label: 'Port & customs', note: 'Receiving to delivery order', from: 4, to: 12, color: 'var(--ph-clearance)' },
+  { key: 'exit', label: 'Final exit', note: 'Leaving port for destination', from: 13, to: 13, color: 'var(--ph-exit)' }
 ];
 export const stageIndex = (stages: string[], it: Pick<Item, 'stage'>) => Math.max(0, stages.indexOf(it.stage));
 export const phaseOf = (stages: string[], it: Pick<Item, 'stage'>) => {
@@ -57,16 +58,53 @@ export type Totals = [currency: string, amount: number][];
 export function lineStats(items: Item[], lines: string[]) {
   return lines.map((line) => {
     const its = items.filter((i) => i.site === line);
-    return { site: line, items: its, pct: avg(its), total: its.length, charges: chargeTotals(its) };
+    return { site: line, items: its, pct: avg(its), total: its.length, charges: allCosts(its) };
   });
 }
 
-// Taxes and charges due, summed per currency.
-export function chargeTotals(items: { charges?: Charge[] }[]): Totals {
+// The two kinds of charge, and of document, in the order they are shown.
+export const CHARGE_KINDS: { kind: ChargeKind; label: string; example: string }[] = [
+  { kind: 'tax', label: 'Taxes and duties', example: 'e.g. Import duty' },
+  { kind: 'line', label: 'Shipping line charges', example: 'e.g. D/O fee' }
+];
+export const DOC_KINDS: { kind: DocKind; label: string; hint: string }[] = [
+  { kind: 'bl', label: 'Bill of Lading', hint: 'Original, copy or telex release' },
+  { kind: 'shipping', label: 'Shipping Documents', hint: 'Invoices, packing lists, assessments, release orders' }
+];
+export const docKindOf = (f: { kind?: DocKind }): DocKind => f.kind || 'shipping';
+
+// Charges due, summed per currency; of one kind only when `kind` is given.
+export function chargeTotals(items: { charges?: Charge[] }[], kind?: ChargeKind): Totals {
   const sum: Record<string, number> = {};
-  for (const it of items) for (const c of it.charges || []) sum[c.currency] = (sum[c.currency] || 0) + c.amount;
+  for (const it of items) for (const c of it.charges || []) if (!kind || c.kind === kind) sum[c.currency] = (sum[c.currency] || 0) + c.amount;
   return Object.entries(sum).filter(([, n]) => n > 0).sort(([a], [b]) => a.localeCompare(b));
 }
+// The four costs on a shipment: the two kinds of charge SAS types, and the demurrage and
+// storage worked out from free days and daily rates.
+export type CostKey = ChargeKind | 'demurrage' | 'storage';
+export const COSTS: { key: CostKey; label: string; note: string }[] = [
+  { key: 'tax', label: 'Taxes and duties', note: 'Assessed on each shipment' },
+  { key: 'line', label: 'Shipping line charges', note: 'From the shipping lines' },
+  { key: 'demurrage', label: 'Demurrage', note: 'Days past free days × daily rate' },
+  { key: 'storage', label: 'Storage', note: 'Days past free days × daily rate' }
+];
+type Costed = Pick<Item, 'charges' | 'stageLog' | 'demurrageRate' | 'storageRate'>;
+const rateTotals = (r: Rate | null): Totals => (r && r.amount > 0 ? [[r.currency, r.amount]] : []);
+const addTotals = (lists: Totals[]): Totals => {
+  const sum: Record<string, number> = {};
+  for (const list of lists) for (const [c, n] of list) sum[c] = Math.round(((sum[c] || 0) + n) * 100) / 100;
+  return Object.entries(sum).filter(([, n]) => n > 0).sort(([a], [b]) => a.localeCompare(b));
+};
+// One cost on one shipment, as of today.
+export function costOf(it: Costed, key: CostKey, today = darToday()): Totals {
+  if (key === 'tax' || key === 'line') return chargeTotals([it], key);
+  const f = fees(it, today);
+  return rateTotals(key === 'demurrage' ? f.demurrage : f.storage);
+}
+export const costTotals = (items: Costed[], key: CostKey, today = darToday()) => addTotals(items.map((it) => costOf(it, key, today)));
+// Everything due on these shipments, all four costs together.
+export const allCosts = (items: Costed[], today = darToday()) => addTotals(COSTS.flatMap(({ key }) => items.map((it) => costOf(it, key, today))));
+
 const NUM = new Intl.NumberFormat('en-US', { maximumFractionDigits: 2 });
 export const money = (amount: number, currency: string) => `${currency} ${NUM.format(amount)}`;
 export const moneyList = (totals: Totals) => (totals.length ? totals.map(([c, n]) => money(n, c)).join(' · ') : '—');

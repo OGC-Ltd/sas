@@ -110,6 +110,13 @@ export function Team({ team, activity = [], canSend, act, onClose }: TeamProps) 
                     <span className="team-email">{m.email}{m.email === me && <span className="team-you">You</span>}</span>
                     <span className="small muted">Added {dateLong(m.addedAt)}{m.addedBy && m.addedBy !== 'setup' ? ` by ${m.addedBy}` : ''}</span>
                   </div>
+                  <label className="mail-toggle" title="Emails when free days run out or a finish date is close">
+                    <input type="checkbox" checked={m.notify} disabled={act.isPending}
+                      onChange={() => act.mutate({ path: '/team/notify', body: { email: m.email, on: !m.notify } }, {
+                        onSuccess: () => { setError(null); setNote(m.notify ? `${m.email} will no longer get alert emails.` : `${m.email} will get alert emails.`); }
+                      })} />
+                    Alerts
+                  </label>
                   {m.email === me ? null : confirm === m.email ? (
                     <span className="team-confirm">
                       <button type="button" className="btn btn-s" onClick={() => setConfirm(null)}>Keep</button>

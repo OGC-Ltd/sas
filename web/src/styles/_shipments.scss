@@ -106,6 +106,22 @@ li.tl-now .tl-dot { background: var(--accent); border-color: var(--accent); colo
 .charges-foot { display: flex; justify-content: space-between; align-items: center; gap: 12px; margin-top: 10px; }
 .charges-foot .btn-link { display: inline-flex; align-items: center; gap: 4px; }
 @include below($sheet) { .charge-row { grid-template-columns: minmax(0, 1fr) 96px 70px 28px; } }
+.charges-cap { caption-side: top; text-align: left; padding: 4px 0 0; font-size: 12px; font-weight: 600; color: var(--ink-2); }
+.charges + .charges { margin-top: 16px; }
+
+/* Port Exit: shown once the shipment reaches the last stage. */
+.exit-edit { margin: 0; padding: 14px; border: 1px solid var(--rule); border-radius: var(--radius); background: var(--surface-2); min-width: 0; }
+.exit-edit legend { padding: 0 4px; margin-left: -4px; }
+.exit-edit .exit-sub { margin: 0 0 10px; }
+.exit-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 10px; }
+.exit-grid .field { text-transform: uppercase; }
+.exit-grid .field::placeholder { text-transform: none; }
+
+/* Documents, in two groups. */
+.doc-group + .doc-group { margin-top: 16px; }
+.doc-group-title { margin: 8px 0 0; font-size: 12px; font-weight: 600; color: var(--ink-2); display: flex; justify-content: space-between; gap: 8px; }
+.doc-group-title .label-opt { font-weight: 400; }
+.doc-group .file-pick-wrap { margin-top: 8px; }
 
 .loader-mark { height: 96px; }
 .gate-brand img { width: 34px; height: 34px; }
@@ -248,3 +264,77 @@ li.tl-now .tl-dot { background: var(--accent); border-color: var(--accent); colo
   .team-add-row { flex-direction: column; }
   .team-tabs { padding: 0 20px; }
 }
+
+/* Cost tiles: the four totals at the top of the dashboard. Picking one filters the list. */
+.cost-tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 12px; margin-bottom: 16px; }
+.cost-tile { display: flex; flex-direction: column; gap: 6px; min-width: 0; padding: 14px 16px; text-align: left; border: 1px solid var(--rule); border-left: 3px solid var(--navy); background: var(--surface); font: inherit; color: inherit; }
+button.cost-tile { cursor: pointer; }
+button.cost-tile:hover:not(:disabled) { border-color: var(--ink-2); border-left-color: var(--accent); }
+button.cost-tile:disabled { cursor: default; opacity: 0.7; }
+.cost-tile[aria-pressed="true"] { border-color: var(--accent); border-left-color: var(--accent); box-shadow: inset 0 0 0 1px var(--accent); background: var(--selected-row); }
+.cost-tile-label { display: flex; justify-content: space-between; align-items: center; gap: 8px; font-size: 13px; color: var(--ink-2); }
+.cost-tile-on { display: inline-flex; align-items: center; gap: 4px; font-size: 11px; font-weight: 600; color: var(--accent); text-transform: uppercase; letter-spacing: 0.04em; }
+.cost-tile-value { display: flex; flex-direction: column; font-size: 20px; line-height: 1.25; font-weight: 600; letter-spacing: -0.01em; color: var(--ink); overflow-wrap: anywhere; }
+
+/* Free days, demurrage and storage in the shipment form. */
+.free-edit { margin: 0; padding: 0; border: 0; min-width: 0; }
+.free-edit legend { padding: 0; margin-bottom: 2px; }
+.free-sub { margin: 0 0 8px; }
+.free-rows { margin: 0; padding: 0; list-style: none; border: 1px solid var(--rule); border-radius: var(--radius); }
+.free-row { display: grid; grid-template-columns: minmax(0, 1fr) 96px; gap: 6px 10px; align-items: end; padding: 10px; border-top: 1px solid var(--rule-soft); }
+.free-row:first-child { border-top: 0; }
+.free-row.is-now { background: var(--surface-2); }
+.free-stage { align-self: center; min-width: 0; font-size: 13px; font-weight: 500; color: var(--ink); }
+.free-stage .num { color: var(--muted); font-weight: 400; }
+.free-here { margin-left: 6px; padding: 1px 6px; border-radius: 8px; background: var(--ink); color: var(--surface); font-size: 10.5px; font-weight: 600; vertical-align: 1px; }
+.free-used { align-self: center; text-align: right; font-size: 12.5px; color: var(--ink-2); white-space: nowrap; }
+.free-used.is-over { color: var(--chg-fg); font-weight: 600; }
+.free-cap { display: flex; flex-direction: column; gap: 3px; min-width: 0; font-size: 11.5px; color: var(--muted); }
+.free-cap .field { margin-top: 0; padding: 6px 8px; font-size: 13px; min-width: 0; }
+.rate-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 10px; margin-top: 12px; }
+.rate-row { display: grid; grid-template-columns: minmax(0, 1fr) 80px; gap: 8px; }
+.rate-row .field { margin-top: 0; }
+.free-total { margin-top: 10px; color: var(--ink-2); }
+.free-total b { color: var(--ink); }
+
+/* The same, read-only, on a shipment. */
+.fees th { font-size: 11px; font-weight: 600; color: var(--muted); text-transform: uppercase; letter-spacing: 0.04em; }
+.fees th.num { text-align: right; }
+.fees td.num { padding-left: 12px; }
+.fees-from { display: block; font-size: 12px; color: var(--muted); }
+.fees-over { color: var(--chg-fg); font-weight: 600; }
+.fees-sum { display: grid; gap: 6px; margin: 12px 0 0; }
+.fees-sum > div { display: flex; justify-content: space-between; gap: 12px; font-size: 13px; }
+.fees-sum dt { color: var(--ink-2); }
+.fees-sum dd { margin: 0; font-weight: 600; color: var(--ink); white-space: nowrap; }
+
+/* Email switches on people. */
+.mail-toggle { display: inline-flex; align-items: center; gap: 6px; font-size: 12.5px; color: var(--ink-2); cursor: pointer; white-space: nowrap; }
+.mail-toggle input { width: 15px; height: 15px; margin: 0; accent-color: var(--accent); cursor: pointer; }
+.team-row .mail-toggle { margin-left: auto; margin-right: 8px; }
+
+/* Spreadsheet upload. */
+.imp-sheet { width: min(720px, calc(100vw - 32px)); }
+.imp-sheet[open] { display: flex; flex-direction: column; }
+.imp-body { display: flex; flex-direction: column; gap: 16px; padding: 20px 24px 24px; overflow-y: auto; min-height: 0; }
+.imp-pick .file-pick-text b { overflow-wrap: anywhere; }
+.imp-err { margin: 0; }
+.imp-result { display: flex; flex-direction: column; gap: 10px; }
+.imp-counts { display: flex; flex-wrap: wrap; gap: 8px; margin: 0; padding: 0; list-style: none; }
+.imp-counts li { padding: 6px 10px; border-radius: var(--radius); background: var(--sunk); font-size: 13px; color: var(--ink-2); }
+.imp-counts b { color: var(--ink); margin-right: 2px; }
+.imp-counts .imp-c-add { background: var(--ok-bg); color: var(--ok-ink); }
+.imp-counts .imp-c-update { background: #EAF1FB; color: var(--ph-transit); }
+.imp-counts .imp-c-error { background: var(--chg-bg); color: var(--chg-ink); }
+.imp-rows { margin: 0; padding: 0; list-style: none; border: 1px solid var(--rule); border-radius: var(--radius); }
+.imp-row { display: grid; grid-template-columns: 36px minmax(0, 1fr) auto; gap: 10px; align-items: start; padding: 8px 10px; border-top: 1px solid var(--rule-soft); }
+.imp-row:first-child { border-top: 0; }
+.imp-rowno { font-size: 12px; color: var(--muted); padding-top: 2px; }
+.imp-main { display: flex; flex-direction: column; min-width: 0; }
+.imp-title { font-size: 13px; font-weight: 600; overflow-wrap: anywhere; }
+.imp-detail { font-size: 12.5px; color: var(--ink-2); overflow-wrap: anywhere; }
+.imp-row.is-error .imp-detail { color: var(--chg-fg); }
+.imp-badge { font-size: 11px; font-weight: 600; padding: 3px 8px; border-radius: 10px; background: var(--chip-neutral); color: var(--ink-2); white-space: nowrap; }
+.imp-badge.is-add { background: var(--ok-bg); color: var(--ok-fg); }
+.imp-badge.is-update { background: #EAF1FB; color: var(--ph-transit); }
+.imp-badge.is-error { background: var(--chg-bg); color: var(--chg-fg); }
