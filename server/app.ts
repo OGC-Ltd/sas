@@ -1285,7 +1285,7 @@ export function createApp(db: DatabaseSync, { webDist, filesDir = mkdtempSync(jo
   const FIELD_LABELS: [string, string][] = [['title', 'Consignment'], ['site', 'Shipping line'], ['stage', 'Stage'], ['info', 'Status'],
     ['start_date', 'Start date'], ['finish_date', 'Finish date'], ['eta', 'ETA'], ['charges', 'Charges'],
     ['exit_plate', 'Plate number'], ['exit_container', 'Container number'], ['exit_tag', 'Container tag'],
-    ['free_days', 'Free days'], ['demurrage', 'Demurrage rate'], ['storage', 'Storage rate']];
+    ['free_days', 'Free days'], ['demurrage', 'Cost of Demurrage Per Day'], ['storage', 'Cost of Storage Per Day']];
   const clip = (v: unknown) => { const s = String(v ?? '').replace(/\s+/g, ' ').trim(); return s ? (s.length > 80 ? `${s.slice(0, 79)}…` : s) : '—'; };
   const chargeText = (json: string | number | null | undefined) => {
     const list = chargeList(typeof json === 'string' ? json : null);

@@ -1018,7 +1018,7 @@ test('free days, demurrage and storage: stage days recorded, free days and rates
   // RAI sees the same numbers.
   assert.deepEqual(item((await c('/p')).body, it.no).stageLog, it.stageLog);
   assert.match(it.history![0].detail, /Free days: Origin Loading & Port Handling 3 → Origin Loading & Port Handling 4/);
-  assert.match(it.history![0].detail, /Demurrage rate: USD 50 a day → USD 60 a day/);
+  assert.match(it.history![0].detail, /Cost of Demurrage Per Day: USD 50 a day → USD 60 a day/);
 
   // What is checked: whole free days, no start after today, a known currency.
   assert.equal((await a(`/p/items/${it.no}`, 'PATCH', { ...ship, stage: STAGES[1], stageLog: [{ stage: STAGES[1], freeDays: -1 }] })).status, 400);

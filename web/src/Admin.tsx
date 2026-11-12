@@ -453,7 +453,7 @@ function FreeDays({ f, set, data, idp, err }: { f: ShipmentForm; set: (f: Shipme
       </ol>
       {err.free && <p role="alert" className="field-err">{err.free}</p>}
       <div className="rate-grid">
-        {([['demurrage', 'Demurrage a day', f.demurrageAmount, f.demurrageCurrency], ['storage', 'Storage a day', f.storageAmount, f.storageCurrency]] as const).map(([k, label, amount, cur]) => (
+        {([['demurrage', 'Cost of Demurrage Per Day', f.demurrageAmount, f.demurrageCurrency], ['storage', 'Cost of Storage Per Day', f.storageAmount, f.storageCurrency]] as const).map(([k, label, amount, cur]) => (
           <div key={k}>
             <label className="label" htmlFor={`${idp}-${k}`}>{label}</label>
             <div className="rate-row">
