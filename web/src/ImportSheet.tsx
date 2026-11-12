@@ -166,7 +166,7 @@ export function ImportSheet({ stages, act, toast, onClose }: { stages: string[];
                 <li key={r.row} className={`imp-row is-${r.action}`}>
                   <span className="imp-rowno num" title="Row in the spreadsheet">{r.row}</span>
                   <span className="imp-main">
-                    <span className="imp-title mono-field">{r.title || '—'}</span>
+                    <span className="imp-title mono-field">{r.title}</span>
                     <span className="imp-detail">
                       {r.action === 'error' ? r.error : r.action === 'update' ? r.changes.join(' · ') : r.action === 'same' ? 'Already up to date' : 'Added as a new shipment'}
                     </span>

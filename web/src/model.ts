@@ -107,13 +107,13 @@ export const allCosts = (items: Costed[], today = darToday()) => addTotals(COSTS
 
 const NUM = new Intl.NumberFormat('en-US', { maximumFractionDigits: 2 });
 export const money = (amount: number, currency: string) => `${currency} ${NUM.format(amount)}`;
-export const moneyList = (totals: Totals) => (totals.length ? totals.map(([c, n]) => money(n, c)).join(' · ') : '—');
+export const moneyList = (totals: Totals) => (totals.length ? totals.map(([c, n]) => money(n, c)).join(' · ') : '');
 
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
-// A moment (ISO string, or a Date) for display; nothing shows as a dash.
+// A moment (ISO string, or a Date) for display; nothing shows as blank.
 type Moment = string | Date | null | undefined;
 export function when(iso: Moment, now = Date.now()) {
-  if (!iso) return '—';
+  if (!iso) return '';
   const d = new Date(iso);
   const mins = Math.floor((now - d.getTime()) / 60000);
   if (mins < 1) return 'Just now';
@@ -123,22 +123,23 @@ export function when(iso: Moment, now = Date.now()) {
   return `${d.getDate()} ${MONTHS[d.getMonth()]}${d.getFullYear() === today.getFullYear() ? '' : ' ' + d.getFullYear()}`;
 }
 export function dateLong(iso: Moment) {
-  if (!iso) return '—';
+  if (!iso) return '';
   const d = new Date(iso);
   return `${d.getDate()} ${MONTHS[d.getMonth()]} ${d.getFullYear()}`;
 }
 export function dateTimeLong(iso: Moment) {
-  if (!iso) return '—';
+  if (!iso) return '';
   const d = new Date(iso);
   return `${dateLong(iso)} · ${pad2(d.getHours())}:${pad2(d.getMinutes())}`;
 }
 // A calendar day (YYYY-MM-DD) as written, with no time-zone shift.
 export function day(ymd: string | null | undefined) {
-  if (!ymd) return '—';
+  if (!ymd) return '';
   const [y, m, d] = ymd.split('-').map(Number);
   return `${d} ${MONTHS[m - 1]} ${y}`;
 }
-export const dayShort = (ymd: string | null | undefined) => (ymd ? day(ymd).replace(/ \d{4}$/, '') : '—');
+export const dayShort = (ymd: string | null | undefined) => (ymd ? day(ymd).replace(/ \d{4}$/, '') : '');
 export const etaLabel = (it: Pick<Item, 'eta'>) => (it.eta ? `ETA ${dayShort(it.eta)}` : 'No ETA');
 export const dateRange = (it: Pick<Item, 'startDate' | 'finishDate'>) =>
-  (it.startDate || it.finishDate ? `${dayShort(it.startDate)} → ${dayShort(it.finishDate)}` : 'No dates set');
+  (it.startDate && it.finishDate ? `${dayShort(it.startDate)} → ${dayShort(it.finishDate)}`
+    : it.startDate ? `From ${dayShort(it.startDate)}` : it.finishDate ? `To ${dayShort(it.finishDate)}` : 'No dates set');

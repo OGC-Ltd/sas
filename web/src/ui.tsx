@@ -200,7 +200,7 @@ function CostTiles({ items, costFilter }: { items: Item[]; costFilter?: CostFilt
         const body = (
           <>
             <span className="cost-tile-label">{c.label}{on && <span className="cost-tile-on">{Icon.check(12)} Showing</span>}</span>
-            <span className="cost-tile-value num">{totals.length ? totals.map(([cur, v]) => <span key={cur}>{money(v, cur)}</span>) : <span className="muted">—</span>}</span>
+            <span className="cost-tile-value num">{totals.length ? totals.map(([cur, v]) => <span key={cur}>{money(v, cur)}</span>) : null}</span>
             <span className="small muted">{n ? `On ${plural(n, 'shipment')}` : 'None yet'}</span>
           </>
         );
@@ -242,7 +242,7 @@ export function StageStrip({ stages, items, filter, stageFilter, phone }: StageS
                   aria-label={`Stage ${i + 1}, ${s}: ${plural(n, 'shipment')}${on ? '. Selected' : ''}`}>
                   <span className="ss-dot num" aria-hidden="true" style={{ '--ph': ph.color }}>{i + 1}</span>
                   <span className="ss-name">{s}</span>
-                  <span className="ss-count num">{n ? plural(n, 'shipment') : '—'}</span>
+                  <span className="ss-count num">{n ? plural(n, 'shipment') : ''}</span>
                 </button>
               </li>
             );
@@ -412,9 +412,9 @@ export function FeesTable({ it }: { it: Pick<Item, 'stageLog' | 'demurrageRate' 
             {rows.map((c) => (
               <tr key={c.stage}>
                 <td>{c.stage}<span className="fees-from">{c.enteredOn ? `From ${dayShort(c.enteredOn)}${c.leftOn ? ` to ${dayShort(c.leftOn)}` : ', still there'}` : 'Start day not recorded'}</span></td>
-                <td className="num">{c.daysUsed ?? '—'}</td>
+                <td className="num">{c.daysUsed ?? ''}</td>
                 <td className="num">{c.freeDays}</td>
-                <td className={`num${c.daysOver ? ' fees-over' : ''}`}>{c.daysOver || (c.left !== null && c.left <= 1 && !c.leftOn ? (c.left === 0 ? 'Last day' : '1 left') : '—')}</td>
+                <td className={`num${c.daysOver ? ' fees-over' : ''}`}>{c.daysOver || (c.left !== null && c.left <= 1 && !c.leftOn ? (c.left === 0 ? 'Last day' : '1 left') : '')}</td>
               </tr>
             ))}
           </tbody>
@@ -439,8 +439,8 @@ export function ShipmentFacts({ stages, it }: { stages: string[]; it: Item }) {
       <div><dt>ETA</dt><dd className="ink" style={{ fontWeight: 600 }}>{day(it.eta)}</dd></div>
       {(it.exitPlate || it.exitContainer || it.exitTag) && (
         <>
-          <div><dt>Truck plate</dt><dd className="mono-field">{it.exitPlate || '—'}</dd></div>
-          <div><dt>Container</dt><dd className="mono-field">{it.exitContainer || '—'}{it.exitTag ? ` · tag ${it.exitTag}` : ''}</dd></div>
+          <div><dt>Truck plate</dt><dd className="mono-field">{it.exitPlate}</dd></div>
+          <div><dt>Container</dt><dd className="mono-field">{it.exitContainer}{it.exitTag ? ` · tag ${it.exitTag}` : ''}</dd></div>
         </>
       )}
     </dl>
