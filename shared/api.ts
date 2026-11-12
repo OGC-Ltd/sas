@@ -104,6 +104,8 @@ export interface Item {
   exitPlate: string | null;
   exitContainer: string | null;
   exitTag: string | null;
+  // Where the cargo is now, as SAS typed it.
+  location: string | null;
   // Every stage reached, in order; the last is where the shipment is now.
   stageLog: StageEntry[];
   demurrageRate: Rate | null;

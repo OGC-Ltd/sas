@@ -7,6 +7,7 @@ import type { ReactNode } from 'react';
 import type { FileInfo, Item, Snapshot } from '../../shared/api';
 import type { PhaseKey } from './model';
 import type { Toast } from './ui';
+import { whereNow } from '../../shared/where';
 import { Header, Footer, LogoutButton, Overview, Bar, SiteFilterPill, ShipmentRow, FileList, FileViewer, Icon, Brand, useSiteFilter, useCollapsed, GroupHead, FoldAll, useToast, useMedia, PhaseTag, StageTimeline, ChargesTable, FeesTable, ShipmentFacts, Empty, useStageFilter, useCostFilter } from './ui';
 
 // RAI's view: read-only. Shipments by shipping line, the stage each one is at, its dates,
@@ -144,6 +145,7 @@ function ShipmentBody({ item, stages, phone }: { item: Item; stages: string[]; p
         <StageTimeline stages={stages} it={item} />
       </section>
       <section className="detail-sec" aria-label="Status">
+        <p className="review-where">{whereNow(item.title, stages, item.stage, item.location)}</p>
         <p className="review-update">{item.info || 'No status update yet.'}</p>
         <ShipmentFacts stages={stages} it={item} />
       </section>
@@ -233,7 +235,7 @@ function ClientPhone({ data }: { data: Snapshot }) {
                     <span style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
                       <span className="consignment">{it.title}</span><PhaseTag stages={stages} it={it} />
                     </span>
-                    <span className="small ink2" style={{ display: 'block', marginTop: 6 }}>{stepLabel(stages, it)} · <b className="ink">{it.stage}</b></span>
+                    <span className="small ink2" style={{ display: 'block', marginTop: 6 }}>{stepLabel(stages, it)} · <b className="ink">{it.stage}</b>{it.location ? ` · ${it.location}` : ''}</span>
                     <span className="clamp ink2" style={{ marginTop: 4 }}>{it.info}</span>
                     <span className="ink2" style={{ display: 'flex', alignItems: 'center', gap: 10, marginTop: 12, fontSize: 12 }}>
                       <span className="num" style={{ whiteSpace: 'nowrap' }}>{dateRange(it)} · <b className="ink">{etaLabel(it)}</b></span><Bar pct={it.pct} style={{ flex: 1 }} />{Icon.chevronRight()}

@@ -16,6 +16,7 @@ import type {
   PresencePayload, PresenceState, Rate, ReviewEvent, Role, Session, Snapshot, StageEntry
 } from '../shared/api.ts';
 import { darToday, stageClocks } from '../shared/fees.ts';
+import { whereNow } from '../shared/where.ts';
 
 // The shipment stages SAS Logistics reports on, in order. Fixed: SAS picks one per
 // shipment and cannot rename them. A shipment's progress is its place in this list.
@@ -126,7 +127,7 @@ function purgeExpiredItems(db: DatabaseSync, filesDir: string) {
       db.prepare(`UPDATE items SET title = '', site = '', info = '', stage = '',
                   pct = 0, status = 'draft', version = 0, submitted_at = NULL, change_note = '',
                   start_date = NULL, finish_date = NULL, eta = NULL, charges = '[]',
-                  exit_plate = NULL, exit_container = NULL, exit_tag = NULL,
+                  exit_plate = NULL, exit_container = NULL, exit_tag = NULL, location = NULL,
                   demurrage_rate = NULL, demurrage_currency = NULL, storage_rate = NULL, storage_currency = NULL
                   WHERE id = ?`).run(id);
     });
@@ -215,7 +216,7 @@ function itemRow(r: ItemRow, stageRows: StageRow[]) {
     demurrageRate: rateOf(r.demurrage_rate, r.demurrage_currency), storageRate: rateOf(r.storage_rate, r.storage_currency),
     no: r.no, site: r.site, title: r.title, info: r.info, stage: r.stage, pct: r.pct,
     startDate: r.start_date, finishDate: r.finish_date, eta: r.eta, charges: chargeList(r.charges),
-    exitPlate: r.exit_plate, exitContainer: r.exit_container, exitTag: r.exit_tag,
+    exitPlate: r.exit_plate, exitContainer: r.exit_container, exitTag: r.exit_tag, location: r.location,
     createdAt: r.created_at, updatedAt: r.updated_at
   };
 }
@@ -876,11 +877,17 @@ export function createApp(db: DatabaseSync, { webDist, filesDir = mkdtempSync(jo
       mailTimer.unref();
     }
   };
+  // Whether a notice can still be rewritten before anyone reads it by email: it is waiting in
+  // the queue, or it is new and nobody was due an email for it.
+  const mailed = new Set<number>();
+  const mailWaiting = (n: NotificationRow) => [...mailQueue.values()].some((q) => q.ids.has(n.id))
+    || (!mailed.has(n.id) && Date.now() - Date.parse(n.created_at) < noticeMailMs);
   const sendQueuedMail = async () => {
     if (mailTimer) clearTimeout(mailTimer);
     mailTimer = null;
     const batch = [...mailQueue];
     mailQueue.clear();
+    for (const [, q] of batch) for (const id of q.ids) mailed.add(id);
     for (const [email, q] of batch) {
       const notices = [...q.ids].map((id) => one<NotificationRow>(db, `${NOTICE_SQL} AND n.id = ?`, id)).filter((n): n is NotificationRow => !!n);
       if (!notices.length) continue;
@@ -1191,7 +1198,7 @@ export function createApp(db: DatabaseSync, { webDist, filesDir = mkdtempSync(jo
   // one stage forward. Going back (to correct a mistake) is allowed. A spreadsheet upload
   // may put a shipment at any stage (anyStage), since it brings in work already under way.
   type ShipmentCols = Pick<ItemRow, 'site' | 'title' | 'info' | 'stage' | 'pct' | 'start_date' | 'finish_date' | 'eta' | 'charges'
-    | 'exit_plate' | 'exit_container' | 'exit_tag' | 'demurrage_rate' | 'demurrage_currency' | 'storage_rate' | 'storage_currency'>;
+    | 'exit_plate' | 'exit_container' | 'exit_tag' | 'location' | 'demurrage_rate' | 'demurrage_currency' | 'storage_rate' | 'storage_currency'>;
   interface Shipment { cols: ShipmentCols; log: StageEntry[] }
   interface ShipmentOpts {
     exceptId?: number;
@@ -1252,6 +1259,7 @@ export function createApp(db: DatabaseSync, { webDist, filesDir = mkdtempSync(jo
         // Kept when the stage moves back, so nothing typed is lost; shown at Port Exit.
         exit_plate: plate(b.exitPlate), exit_container: container(b.exitContainer),
         exit_tag: text(b.exitTag, 'Container tag', { required: false, max: 40 }) || null,
+        location: text(b.location, 'Cargo location', { required: false, max: 120 }) || null,
         demurrage_rate: dem?.amount ?? null, demurrage_currency: dem?.currency ?? null,
         storage_rate: sto?.amount ?? null, storage_currency: sto?.currency ?? null
       },
@@ -1267,7 +1275,7 @@ export function createApp(db: DatabaseSync, { webDist, filesDir = mkdtempSync(jo
   // A saved shipment as a body the routes accept, for a spreadsheet row to update.
   const bodyOf = (it: ItemRow, log: StageEntry[]): Record<string, unknown> => ({
     site: it.site, title: it.title, info: it.info, stage: it.stage, startDate: it.start_date, finishDate: it.finish_date, eta: it.eta,
-    charges: chargeList(it.charges), exitPlate: it.exit_plate, exitContainer: it.exit_container, exitTag: it.exit_tag, stageLog: log,
+    charges: chargeList(it.charges), exitPlate: it.exit_plate, exitContainer: it.exit_container, exitTag: it.exit_tag, location: it.location, stageLog: log,
     demurrageRate: rateOf(it.demurrage_rate, it.demurrage_currency), storageRate: rateOf(it.storage_rate, it.storage_currency)
   });
 
@@ -1277,12 +1285,12 @@ export function createApp(db: DatabaseSync, { webDist, filesDir = mkdtempSync(jo
   const rateText = (amount: number | null, currency: string | null) => (amount === null || !currency ? '' : `${currency} ${amount.toLocaleString('en-US')} a day`);
   const viewOf = (c: ShipmentCols, log: StageEntry[]): View => ({
     title: c.title, site: c.site, stage: c.stage, info: c.info, start_date: c.start_date, finish_date: c.finish_date, eta: c.eta, charges: c.charges,
-    exit_plate: c.exit_plate, exit_container: c.exit_container, exit_tag: c.exit_tag,
+    exit_plate: c.exit_plate, exit_container: c.exit_container, exit_tag: c.exit_tag, location: c.location,
     free_days: log.filter((e) => e.freeDays !== null).map((e) => `${e.stage} ${e.freeDays}`).join(', '),
     demurrage: rateText(c.demurrage_rate, c.demurrage_currency), storage: rateText(c.storage_rate, c.storage_currency)
   });
   // One line per changed field, "Field: before → after", for the activity log.
-  const FIELD_LABELS: [string, string][] = [['title', 'Consignment'], ['site', 'Shipping line'], ['stage', 'Stage'], ['info', 'Status'],
+  const FIELD_LABELS: [string, string][] = [['title', 'Consignment'], ['site', 'Shipping line'], ['stage', 'Stage'], ['location', 'Cargo location'], ['info', 'Status'],
     ['start_date', 'Start date'], ['finish_date', 'Finish date'], ['eta', 'ETA'], ['charges', 'Charges'],
     ['exit_plate', 'Plate number'], ['exit_container', 'Container number'], ['exit_tag', 'Container tag'],
     ['free_days', 'Free days'], ['demurrage', 'Cost of Demurrage Per Day'], ['storage', 'Cost of Storage Per Day']];
@@ -1351,15 +1359,15 @@ export function createApp(db: DatabaseSync, { webDist, filesDir = mkdtempSync(jo
     const now = new Date().toISOString();
     const c = s.cols;
     const { lastInsertRowid } = db.prepare(`INSERT INTO items (project_id, no, site, title, info, stage, pct, start_date, finish_date, eta, charges,
-                exit_plate, exit_container, exit_tag, demurrage_rate, demurrage_currency, storage_rate, storage_currency, created_at, updated_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(
+                exit_plate, exit_container, exit_tag, location, demurrage_rate, demurrage_currency, storage_rate, storage_currency, created_at, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(
       req.projectId, next, c.site, c.title, c.info, c.stage, c.pct, c.start_date, c.finish_date, c.eta, c.charges,
-      c.exit_plate, c.exit_container, c.exit_tag, c.demurrage_rate, c.demurrage_currency, c.storage_rate, c.storage_currency, now, now
+      c.exit_plate, c.exit_container, c.exit_tag, c.location, c.demurrage_rate, c.demurrage_currency, c.storage_rate, c.storage_currency, now, now
     );
     const id = Number(lastInsertRowid);
     saveLog(id, s.log);
     log(req, 'Added shipment', `${c.title} on ${c.site}, at ${c.stage}`, id);
-    addNotice(req.projectId, id, 'created', `New shipment on ${c.site}. Starts at ${stageAt(c.stage)}.`, `created:${id}`);
+    addNotice(req.projectId, id, 'created', `New shipment on ${c.site}. ${whereNow(c.title, STAGES, c.stage, c.location)}`, `created:${id}`);
     return id;
   };
 
@@ -1374,10 +1382,22 @@ export function createApp(db: DatabaseSync, { webDist, filesDir = mkdtempSync(jo
     const from = STAGES.indexOf(it.stage);
     const to = STAGES.indexOf(s.cols.stage);
     // Reaching the last stage is a notice every time it happens (a reset and a second finish count again).
+    const where = whereNow(s.cols.title, STAGES, s.cols.stage, s.cols.location);
     if (s.cols.stage === LAST_STAGE && it.stage !== LAST_STAGE) {
-      addNotice(req.projectId, it.id, 'finalized', `Finalised: reached the last stage, ${LAST_STAGE}.`);
+      addNotice(req.projectId, it.id, 'finalized', `Finalised. ${where}`);
     } else if (to > from) {
-      addNotice(req.projectId, it.id, 'stage', `Moved to ${stageAt(s.cols.stage)}.`, `stage:${it.id}:${s.cols.stage}:${s.log.at(-1)?.enteredOn ?? ''}`);
+      addNotice(req.projectId, it.id, 'stage', where, `stage:${it.id}:${s.cols.stage}:${s.log.at(-1)?.enteredOn ?? ''}`);
+    } else if ((s.cols.location || '') !== (it.location || '')) {
+      // A new place for the cargo. The editor saves as SAS types, so while this shipment's
+      // last notice is still waiting to be emailed it is brought up to date instead of
+      // adding one per keystroke.
+      const last = one<NotificationRow>(db, "SELECT * FROM notifications WHERE item_id = ? AND kind IN ('created', 'stage', 'finalized') ORDER BY id DESC LIMIT 1", it.id);
+      if (last && mailWaiting(last)) {
+        const text = last.kind === 'created' ? `New shipment on ${s.cols.site}. ${where}` : last.kind === 'finalized' ? `Finalised. ${where}` : where;
+        db.prepare('UPDATE notifications SET text = ? WHERE id = ?').run(text, last.id);
+      } else if (s.cols.location) {
+        addNotice(req.projectId, it.id, 'stage', where);
+      }
     }
     const after = viewOf(s.cols, s.log);
     const last = one<ActivityRow>(db, 'SELECT * FROM activity WHERE item_id = ? ORDER BY id DESC LIMIT 1', it.id);
@@ -1493,6 +1513,7 @@ export function createApp(db: DatabaseSync, { webDist, filesDir = mkdtempSync(jo
         if (siteIn) body.site = siteIn;
         if (!body.site) throw new HttpError(400, 'invalid', 'No shipping line');
         if (cell(r?.info)) body.info = cell(r?.info);
+        if (cell(r?.location)) body.location = cell(r?.location);
         body.stage = importStage(r?.stage, it ? it.stage : STAGES[0]);
         for (const k of ['startDate', 'finishDate', 'eta']) if (cell(r?.[k])) body[k] = cell(r?.[k]);
         // Money is in the row's currency, USD when the column is left out or empty.

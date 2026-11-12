@@ -15,6 +15,7 @@ import { plural, lineStats, dateLong, dateTimeLong, PHASES, phaseOf, isOverdue, 
 import { Header, Footer, Overview, FileList, FilePicker, FileViewer, PendingFiles, fileSize, SiteFilterPill, ShipmentRow, Icon, useSiteFilter, useCollapsed, GroupHead, FoldAll, useToast, PhaseTag, StageTimeline, Empty, useStageFilter, useCostFilter } from './ui';
 import { ImportSheet } from './ImportSheet';
 import { darToday, fees } from '../../shared/fees';
+import { whereNow } from '../../shared/where';
 
 // The SAS team's view: every shipment, grouped by shipping line, editable in place.
 // A phase tab: every shipment, one phase, or the overdue ones.
@@ -188,6 +189,7 @@ interface ShipmentForm {
   exitPlate: string;
   exitContainer: string;
   exitTag: string;
+  location: string;
   // One row per stage reached: the day it entered and the free days it allows, as typed.
   stageLog: FormStage[];
   demurrageAmount: string;
@@ -206,7 +208,7 @@ type Problems = Partial<Record<'title' | 'site' | 'finishDate' | 'eta' | 'exitCo
 const blankCharge = (currencies: string[], kind: ChargeKind): FormCharge => ({ name: '', amount: '', currency: currencies[0], kind });
 const blankShipment = (data: Snapshot): ShipmentForm => ({
   site: data.sites[0] || '', title: '', info: '', stage: data.stages[0], startDate: '', finishDate: '', eta: '', charges: [],
-  exitPlate: '', exitContainer: '', exitTag: '',
+  exitPlate: '', exitContainer: '', exitTag: '', location: '',
   stageLog: [{ stage: data.stages[0], enteredOn: darToday(), freeDays: '' }],
   demurrageAmount: '', demurrageCurrency: data.currencies[1] || data.currencies[0], storageAmount: '', storageCurrency: data.currencies[0]
 });
@@ -214,7 +216,7 @@ const fromItem = (it: Item): ShipmentForm => ({
   site: it.site, title: it.title, info: it.info, stage: it.stage,
   startDate: it.startDate || '', finishDate: it.finishDate || '', eta: it.eta || '',
   charges: it.charges.map((c) => ({ ...c, amount: String(c.amount) })),
-  exitPlate: it.exitPlate || '', exitContainer: it.exitContainer || '', exitTag: it.exitTag || '',
+  exitPlate: it.exitPlate || '', exitContainer: it.exitContainer || '', exitTag: it.exitTag || '', location: it.location || '',
   stageLog: it.stageLog.map((e) => ({ stage: e.stage, enteredOn: e.enteredOn || '', freeDays: e.freeDays === null ? '' : String(e.freeDays) })),
   demurrageAmount: it.demurrageRate ? String(it.demurrageRate.amount) : '', demurrageCurrency: it.demurrageRate?.currency || 'USD',
   storageAmount: it.storageRate ? String(it.storageRate.amount) : '', storageCurrency: it.storageRate?.currency || 'TZS'
@@ -243,7 +245,7 @@ const toBody = ({ demurrageAmount, demurrageCurrency, storageAmount, storageCurr
   storageRate: rateBody(storageAmount, storageCurrency),
   charges: f.charges.filter((c) => c.name.trim() || String(c.amount).trim())
     .map((c) => ({ name: c.name.trim(), amount: Number(String(c.amount).replace(/,/g, '')), currency: c.currency, kind: c.kind })),
-  exitPlate: f.exitPlate.trim().toUpperCase().replace(/\s+/g, ' '), exitContainer: containerOf(f.exitContainer.trim()), exitTag: f.exitTag.trim()
+  exitPlate: f.exitPlate.trim().toUpperCase().replace(/\s+/g, ' '), exitContainer: containerOf(f.exitContainer.trim()), exitTag: f.exitTag.trim(), location: f.location.trim()
 });
 function problems(f: ShipmentForm) {
   const out: Problems = {};
@@ -336,6 +338,13 @@ function ShipmentFields({ f, set, data, tried, idp, reached = -1 }: ShipmentFiel
             <option key={s} value={s} disabled={i > reached + 1}>{i + 1}. {s}{i > reached + 1 ? ' · locked' : ''}</option>
           ))}
         </select>
+      </div>
+
+      <div>
+        <label className="label" htmlFor={`${idp}-location`}>Cargo location</label>
+        <input id={`${idp}-location`} className="field" value={f.location} onChange={field('location')} autoComplete="off" maxLength={120}
+          placeholder="e.g. port Dar-Es-Salaam" aria-describedby={`${idp}-where`} />
+        <p id={`${idp}-where`} className="small muted where-preview">RAI sees: {whereNow(f.title.trim() || 'This consignment', data.stages, f.stage, f.location)}</p>
       </div>
 
       <div>

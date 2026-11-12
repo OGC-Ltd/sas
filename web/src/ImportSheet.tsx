@@ -18,6 +18,7 @@ const COLUMNS = [
   { key: 'title', title: 'Consignment number', width: 22, match: ['consignment', 'consignmentnumber', 'consignmentno', 'consignmentnum'] },
   { key: 'site', title: 'Shipping line', width: 34, match: ['shippingline', 'line', 'carrier'] },
   { key: 'stage', title: 'Stage', width: 34, match: ['stage', 'stageno', 'stagenumber'] },
+  { key: 'location', title: 'Cargo location', width: 30, match: ['location', 'cargolocation', 'currentlocation', 'cargoat'] },
   { key: 'info', title: 'Status update', width: 44, match: ['status', 'statusupdate', 'update'] },
   { key: 'startDate', title: 'Start date', width: 13, match: ['startdate', 'start'] },
   { key: 'finishDate', title: 'Finish date', width: 13, match: ['finishdate', 'finish', 'enddate'] },

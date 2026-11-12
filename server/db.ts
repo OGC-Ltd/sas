@@ -319,6 +319,8 @@ function migrate(db: DatabaseSync) {
   if (!itemCols.has('charges')) db.exec("ALTER TABLE items ADD COLUMN charges TEXT NOT NULL DEFAULT '[]'");
   // Port Exit: the truck that loaded the cargo (plate), the container number and its tag.
   for (const c of ['exit_plate', 'exit_container', 'exit_tag']) if (!itemCols.has(c)) db.exec(`ALTER TABLE items ADD COLUMN ${c} TEXT`);
+  // Where the cargo is now, as SAS types it ("port Dar-Es-Salaam").
+  if (!itemCols.has('location')) db.exec('ALTER TABLE items ADD COLUMN location TEXT');
   // Daily demurrage and storage rates, typed by SAS (an amount and its currency, or NULL).
   for (const [c, t] of [['demurrage_rate', 'REAL'], ['demurrage_currency', 'TEXT'], ['storage_rate', 'REAL'], ['storage_currency', 'TEXT']]) {
     if (!itemCols.has(c)) db.exec(`ALTER TABLE items ADD COLUMN ${c} ${t}`);

@@ -142,7 +142,7 @@ export function ShipmentRow({ it, stages, showLine, current, onPick }: ShipmentR
     <button className="row" onClick={() => onPick(it.no)} aria-current={current}>
       <span style={{ minWidth: 0, display: 'flex', flexDirection: 'column', gap: 2 }}>
         <span className="row-title"><span className="consignment">{it.title}</span>{showLine && <span className="row-line">{it.site}</span>}</span>
-        <span className="row-meta">{it.info || 'No status update yet'}</span>
+        <span className="row-meta">{it.location && <b className="ink2">{it.location} · </b>}{it.info || 'No status update yet'}</span>
       </span>
       <span className="c-work">
         <span className="c-work-top"><span className="c-stage">{it.stage}</span><span className="num">{stageIndex(stages, it) + 1}/{stages.length}</span></span>

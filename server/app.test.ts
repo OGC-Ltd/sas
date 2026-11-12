@@ -974,7 +974,7 @@ test('notices: added, due within 3 days and finalised reach every client, live a
   // Every stage in between was a notice of its own.
   const moves = ((await cb('/p/notifications')).body as unknown as Notices).items.filter((n) => n.title === 'BELL0000001' && n.kind === 'stage');
   assert.equal(moves.length, STAGES.length - 2);
-  assert.match(moves.at(-1)!.text, /^Moved to stage 2 of 14, /);
+  assert.equal(moves.at(-1)!.text, 'BELL0000001 is currently in stage 2 export customs clearance.');
 
   // Read state is each person's own: B reads one, then all; A's are untouched.
   const before = ((await cb('/p/notifications')).body as unknown as Notices).unread;
@@ -1115,20 +1115,30 @@ test('update emails: clients hear how shipments move, the team about free days; 
     let r = await a('/p/items', 'POST', ship);
     const no = r.body.items.find((i) => i.title === 'MAIL0000001')!.no;
     await a(`/p/items/${no}`, 'PATCH', { ...ship, stage: STAGES[1], stageLog: [{ stage: STAGES[1], enteredOn: darDay(-4), freeDays: 1 }] });
+    // The cargo's place typed while the move is still waiting: the move's notice says it, no second one.
+    await a(`/p/items/${no}`, 'PATCH', { ...ship, stage: STAGES[1], location: 'port Dar-Es-Salaam' });
+    const item = get(db, "SELECT id FROM items WHERE title = 'MAIL0000001'");
+    assert.equal(get(db, "SELECT COUNT(*) AS n FROM notifications WHERE item_id = ? AND kind = 'stage'", item.id).n, 1);
     // Nothing goes until the wait is over; then one email per person.
     assert.equal(mail.sent.length, 0);
     await sendQueuedMail();
     const to = (email: string) => mail.sent.filter((m) => m.to[0].email === email);
     assert.equal(to('ops@rai.example.test').length, 1);
     const client = to('ops@rai.example.test')[0];
-    assert.match(client.text, /MAIL0000001 \(Maersk\): New shipment on Maersk/);
-    assert.match(client.text, /MAIL0000001 \(Maersk\): Moved to stage 2 of 14, Export Customs Clearance/);
+    assert.match(client.text, /MAIL0000001 \(Maersk\): New shipment on Maersk\. MAIL0000001 is currently in stage 1 origin loading & port handling\./);
+    assert.match(client.text, /MAIL0000001 \(Maersk\): MAIL0000001 is currently in stage 2 export customs clearance port Dar-Es-Salaam\./);
     assert.doesNotMatch(client.text, /Free days/);
     assert.equal(to('quiet@rai.example.test').length, 0);
     const team = to('ops@sas.example.test');
     assert.equal(team.length, 1);
     assert.match(team[0].text, /MAIL0000001 \(Maersk\): Free days at Export Customs Clearance ran out/);
-    assert.doesNotMatch(team[0].text, /Moved to stage/);
+    assert.doesNotMatch(team[0].text, /is currently in stage/);
+
+    // Once that email has gone, a new place for the cargo is an update of its own.
+    mail.sent.length = 0;
+    await a(`/p/items/${no}`, 'PATCH', { ...ship, stage: STAGES[1], location: 'Kahama staging post' });
+    await sendQueuedMail();
+    assert.match(to('ops@rai.example.test')[0].text, /MAIL0000001 is currently in stage 2 export customs clearance Kahama staging post\./);
 
     // Turned off, nothing more goes to them.
     const person = get(db, "SELECT id FROM client_people WHERE email = 'ops@rai.example.test'");

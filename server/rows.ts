@@ -71,6 +71,7 @@ export type ItemRow = {
   exit_plate: string | null;
   exit_container: string | null;
   exit_tag: string | null;
+  location: string | null;
   demurrage_rate: number | null;
   demurrage_currency: string | null;
   storage_rate: number | null;
