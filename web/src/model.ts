@@ -67,9 +67,9 @@ export const CHARGE_KINDS: { kind: ChargeKind; label: string; example: string }[
   { kind: 'tax', label: 'Taxes and duties', example: 'e.g. Import duty' },
   { kind: 'line', label: 'Shipping line charges', example: 'e.g. D/O fee' }
 ];
-export const DOC_KINDS: { kind: DocKind; label: string; hint: string }[] = [
-  { kind: 'bl', label: 'Bill of Lading', hint: 'Original, copy or telex release' },
-  { kind: 'shipping', label: 'Shipping Documents', hint: 'Invoices, packing lists, assessments, release orders' }
+export const DOC_KINDS: { kind: DocKind; label: string }[] = [
+  { kind: 'bl', label: 'Bill of Lading' },
+  { kind: 'shipping', label: 'Shipping Documents' }
 ];
 export const docKindOf = (f: { kind?: DocKind }): DocKind => f.kind || 'shipping';
 
@@ -82,11 +82,11 @@ export function chargeTotals(items: { charges?: Charge[] }[], kind?: ChargeKind)
 // The four costs on a shipment: the two kinds of charge SAS types, and the demurrage and
 // storage worked out from free days and daily rates.
 export type CostKey = ChargeKind | 'demurrage' | 'storage';
-export const COSTS: { key: CostKey; label: string; note: string }[] = [
-  { key: 'tax', label: 'Taxes and duties', note: 'Assessed on each shipment' },
-  { key: 'line', label: 'Shipping line charges', note: 'From the shipping lines' },
-  { key: 'demurrage', label: 'Demurrage', note: 'Days past free days × daily rate' },
-  { key: 'storage', label: 'Storage', note: 'Days past free days × daily rate' }
+export const COSTS: { key: CostKey; label: string }[] = [
+  { key: 'tax', label: 'Taxes and duties' },
+  { key: 'line', label: 'Shipping line charges' },
+  { key: 'demurrage', label: 'Demurrage' },
+  { key: 'storage', label: 'Storage' }
 ];
 type Costed = Pick<Item, 'charges' | 'stageLog' | 'demurrageRate' | 'storageRate'>;
 const rateTotals = (r: Rate | null): Totals => (r && r.amount > 0 ? [[r.currency, r.amount]] : []);

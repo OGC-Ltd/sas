@@ -11,7 +11,7 @@ import { Team } from './Team';
 import { ShippingLines } from './ShippingLines';
 import { ChatDock } from './Chat';
 import { useOpenShipment } from './Notifications';
-import { plural, lineStats, dateLong, dateTimeLong, PHASES, phaseOf, isOverdue, moneyList, money, chargeTotals, stepLabel, dayShort, CHARGE_KINDS, DOC_KINDS, docKindOf } from './model';
+import { plural, lineStats, dateLong, dateTimeLong, PHASES, phaseOf, isOverdue, moneyList, money, chargeTotals, stepLabel, CHARGE_KINDS, DOC_KINDS, docKindOf } from './model';
 import { Header, Footer, Overview, FileList, FilePicker, FileViewer, PendingFiles, fileSize, SiteFilterPill, ShipmentRow, Icon, useSiteFilter, useCollapsed, GroupHead, FoldAll, useToast, PhaseTag, StageTimeline, Empty, useStageFilter, useCostFilter } from './ui';
 import { ImportSheet } from './ImportSheet';
 import { darToday, fees } from '../../shared/fees';
@@ -76,7 +76,7 @@ export default function Admin({ data }: { data: Snapshot }) {
             <div className="eyebrow">SAS Logistics · Shipment tracker</div>
             <h1 className="decide-title">RAI shipments</h1>
             <p className="decide-sub">
-              {plural(items.length, 'shipment')} on {plural(data.sites.length, 'shipping line')}. Keep each stage, status and charge current; RAI sees every save at once.
+              {plural(items.length, 'shipment')} on {plural(data.sites.length, 'shipping line')}
             </p>
           </div>
           <div className="hero-actions">
@@ -250,7 +250,6 @@ function problems(f: ShipmentForm) {
   if (!f.title.trim()) out.title = 'Enter the consignment number.';
   if (!f.site.trim()) out.site = 'Pick the shipping line. Add it under By shipping line if it is missing.';
   if (f.startDate && f.finishDate && f.finishDate < f.startDate) out.finishDate = 'The finish date is before the start date.';
-  if (f.startDate && f.eta && f.eta < f.startDate) out.eta = 'The ETA is before the start date.';
   for (const { kind } of CHARGE_KINDS) {
     const bad = f.charges.find((c) => c.kind === kind && (c.name.trim() || String(c.amount).trim())
       && (!c.name.trim() || !Number.isFinite(Number(String(c.amount).replace(/,/g, ''))) || String(c.amount).trim() === ''));
@@ -337,9 +336,6 @@ function ShipmentFields({ f, set, data, tried, idp, reached = -1 }: ShipmentFiel
             <option key={s} value={s} disabled={i > reached + 1}>{i + 1}. {s}{i > reached + 1 ? ' · locked' : ''}</option>
           ))}
         </select>
-        <p className="small muted" style={{ marginTop: 6 }}>
-          {reached > 0 && f.stage === data.stages[0] ? 'Back at stage 1: the shipment restarts from the beginning.' : reached < 0 ? 'A new shipment starts at stage 1.' : reached >= data.stages.length - 1 ? 'This shipment has reached the last stage.' : `Stages open one at a time: next is ${reached + 2}. ${data.stages[reached + 1]}.`}
-        </p>
       </div>
 
       <div>
@@ -360,9 +356,9 @@ function ShipmentFields({ f, set, data, tried, idp, reached = -1 }: ShipmentFiel
       </div>
 
       <div>
-        <label className="label" htmlFor={`${idp}-eta`}>ETA · expected arrival <span className="label-opt">Pick on the calendar</span></label>
+        <label className="label" htmlFor={`${idp}-eta`}>ETA · expected arrival</label>
         <div className="eta-row">
-          <DateField id={`${idp}-eta`} value={f.eta} min={f.startDate || undefined} onChange={field('eta')} invalid={!!err.eta} />
+          <DateField id={`${idp}-eta`} value={f.eta} onChange={field('eta')} invalid={!!err.eta} />
           {f.eta && <button type="button" className="btn-link" onClick={() => set({ ...f, eta: '' })}>Clear</button>}
         </div>
         {err.eta && <p role="alert" className="field-err">{err.eta}</p>}
@@ -373,7 +369,6 @@ function ShipmentFields({ f, set, data, tried, idp, reached = -1 }: ShipmentFiel
       {atExit && (
         <fieldset className="exit-edit">
           <legend className="label">Port Exit <span className="label-opt">Optional</span></legend>
-          <p className="small muted exit-sub">The truck that loaded the cargo, and the container it carries.</p>
           <div className="exit-grid">
             <div>
               <label className="label" htmlFor={`${idp}-plate`}>Truck plate number</label>
@@ -397,7 +392,7 @@ function ShipmentFields({ f, set, data, tried, idp, reached = -1 }: ShipmentFiel
         const rows = f.charges.map((c, i) => ({ c, i })).filter(({ c }) => c.kind === kind);
         return (
           <fieldset key={kind} className="charges-edit">
-            <legend className="label">{label} <span className="label-opt">For information · nothing is paid here</span></legend>
+            <legend className="label">{label}</legend>
             {rows.map(({ c, i }, n) => (
               <div key={i} className="charge-row">
                 <input className="field" aria-label={`${label} ${n + 1} name`} placeholder={example} value={c.name} onChange={setCharge(i, 'name')} />
@@ -434,8 +429,7 @@ function FreeDays({ f, set, data, idp, err }: { f: ShipmentForm; set: (f: Shipme
     (e: ChangeEvent<HTMLInputElement | HTMLSelectElement>) => set({ ...f, [k]: e.target.value });
   return (
     <fieldset className="free-edit">
-      <legend className="label">Free days, demurrage and storage <span className="label-opt">Typed by SAS · worked out daily</span></legend>
-      <p className="small muted free-sub">The day each stage began, and the free days it allows. Leave free days empty where no charge runs.</p>
+      <legend className="label">Free days, demurrage and storage</legend>
       <ol className="free-rows" aria-label="Stages reached">
         {f.stageLog.map((e, i) => {
           const c = calc.clocks[i];
@@ -476,8 +470,6 @@ function FreeDays({ f, set, data, idp, err }: { f: ShipmentForm; set: (f: Shipme
         <b className="num">{plural(calc.daysOver, 'day')}</b> past free days
         {calc.demurrage && <> · Demurrage <b className="num">{money(calc.demurrage.amount, calc.demurrage.currency)}</b></>}
         {calc.storage && <> · Storage <b className="num">{money(calc.storage.amount, calc.storage.currency)}</b></>}
-        {calc.daysOver > 0 && !calc.demurrage && !calc.storage && <> · add a daily rate to see the cost</>}
-        <span className="muted"> · as of {dayShort(now)}</span>
       </p>
     </fieldset>
   );
@@ -545,9 +537,9 @@ function Editor({ item, data, act, toast, open, onDelete, onClose }: EditorProps
     if (l.dirty && !l.bad && l.body !== inFlight.current && l.body !== failed.current) send(l.body);
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
   const state = error && body === failed.current ? { tone: 'err', text: `Not saved: ${error}` }
-    : bad && tried ? { tone: 'err', text: 'Fix the highlighted field and it saves by itself.' }
+    : bad && tried ? { tone: 'err', text: 'Fix the highlighted field' }
     : saving || dirty ? { tone: 'busy', text: 'Saving…' }
-    : { tone: 'ok', text: 'All changes saved. RAI sees them straight away.' };
+    : { tone: 'ok', text: 'All changes saved' };
 
   return (
     <aside aria-label="Edit shipment" className={open ? 'detail review open' : 'detail review'} style={{ flexBasis: 400 }}>
@@ -585,7 +577,7 @@ function Editor({ item, data, act, toast, open, onDelete, onClose }: EditorProps
           <div className="review-sec-head">
             <h3 id="files-title">Documents</h3><span className="num small muted">{plural(item.files.length, 'file')}</span>
           </div>
-          {DOC_KINDS.map(({ kind, label, hint }) => {
+          {DOC_KINDS.map(({ kind, label }) => {
             const other = DOC_KINDS.find((d) => d.kind !== kind)!;
             const list = item.files.filter((x) => docKindOf(x) === kind);
             return (
@@ -595,7 +587,7 @@ function Editor({ item, data, act, toast, open, onDelete, onClose }: EditorProps
                   onMove={(x) => files.move(x, other.kind)} moveLabel={`Move to ${other.label}`} />
                 <FilePicker onPick={(picked) => files.add(picked, kind)} progress={files.progress?.kind === kind ? files.progress : null}
                   disabled={!!files.progress && files.progress.kind !== kind}
-                  errors={files.errors.kind === kind ? files.errors.list : []} hint={`${hint} · up to 25 MB each`} />
+                  errors={files.errors.kind === kind ? files.errors.list : []} />
               </div>
             );
           })}
@@ -604,7 +596,7 @@ function Editor({ item, data, act, toast, open, onDelete, onClose }: EditorProps
 
         <section className="detail-sec" aria-labelledby="hist-title">
           <div className="review-sec-head">
-            <h3 id="hist-title">History</h3><span className="small muted">Only the SAS team sees this</span>
+            <h3 id="hist-title">History</h3>
           </div>
           <ActivityList entries={item.history || []} me={me} empty="No changes recorded yet. Changes are recorded from now on, with who made them." />
         </section>
@@ -708,12 +700,11 @@ function NewShipment({ data, act, toast, onDone }: NewShipmentProps) {
   const busy = act.isPending || !!progress;
   const close = () => ref.current?.close();
   return (
-    <dialog ref={ref} className="dialog sheet ni-sheet" onClose={() => onDone(null)} aria-labelledby="new-title" aria-describedby="new-sub">
+    <dialog ref={ref} className="dialog sheet ni-sheet" onClose={() => onDone(null)} aria-labelledby="new-title">
       <form onSubmit={save} noValidate className="sheet-form">
         <header className="sheet-head">
           <div style={{ minWidth: 0 }}>
             <h2 id="new-title" className="sheet-title">New shipment</h2>
-            <p id="new-sub" className="sheet-sub">RAI sees it on their tracker as soon as it is added.</p>
           </div>
           <button type="button" className="icon-btn" onClick={close} aria-label="Close">{Icon.close(18)}</button>
         </header>
@@ -730,12 +721,11 @@ function NewShipment({ data, act, toast, onDone }: NewShipmentProps) {
                 <span className="ni-files-count num">{pending.length} {pending.length === 1 ? 'file' : 'files'} · {fileSize(pending.reduce((n, p) => n + p.size, 0))}</span>
               )}
             </div>
-            <p className="ni-files-sub">RAI can open and download these once the shipment is added.</p>
             {progress && <FilePicker onPick={() => {}} progress={progress} disabled />}
-            {DOC_KINDS.map(({ kind, label, hint }) => (
+            {DOC_KINDS.map(({ kind, label }) => (
               <div key={kind} className="doc-group">
                 <h4 className="doc-group-title">{label}</h4>
-                {!progress && <FilePicker onPick={pick(kind)} disabled={busy} hint={`${hint} · up to 25 MB each`} />}
+                {!progress && <FilePicker onPick={pick(kind)} disabled={busy} />}
                 <PendingFiles files={waiting[kind]} disabled={busy}
                   onRemove={(i) => setWaiting((w) => ({ ...w, [kind]: w[kind].filter((_, j) => j !== i) }))}
                   error={(p) => (p.size > MAX_FILE ? 'over 25 MB, remove it to continue' : null)} />

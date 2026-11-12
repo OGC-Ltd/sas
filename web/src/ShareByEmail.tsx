@@ -107,7 +107,7 @@ export function ShareByEmail({ link, url, copied, canSend, onClose }: ShareByEma
               onChange={(e) => setTo(e.target.value)} />
             {tried && error
               ? <p id="mail-to-hint" role="alert" className="field-err">{error}</p>
-              : <p id="mail-to-hint" className="small muted mail-hint">Separate several addresses with commas.</p>}
+              : null}
           </div>
           <div>
             <p className="label">Message</p>

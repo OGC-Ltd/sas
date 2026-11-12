@@ -201,7 +201,7 @@ function CostTiles({ items, costFilter }: { items: Item[]; costFilter?: CostFilt
           <>
             <span className="cost-tile-label">{c.label}{on && <span className="cost-tile-on">{Icon.check(12)} Showing</span>}</span>
             <span className="cost-tile-value num">{totals.length ? totals.map(([cur, v]) => <span key={cur}>{money(v, cur)}</span>) : <span className="muted">—</span>}</span>
-            <span className="small muted">{n ? `On ${plural(n, 'shipment')}` : 'None yet'} · {c.note}</span>
+            <span className="small muted">{n ? `On ${plural(n, 'shipment')}` : 'None yet'}</span>
           </>
         );
         return costFilter
@@ -228,7 +228,6 @@ export function StageStrip({ stages, items, filter, stageFilter, phone }: StageS
     <section className="stagestrip-wrap" aria-labelledby="ss-title">
       <div className="sites-head">
         <h3 id="ss-title" className="section-title" style={{ margin: 0 }}>By stage</h3>
-        {!phone && <span className="small muted">Select a stage to see only the shipments at it</span>}
         <button className="filter-all btn-s" aria-pressed={!stageFilter.stage} onClick={stageFilter.clear}>All stages</button>
       </div>
       <div className="stagestrip-scroll">
@@ -306,7 +305,6 @@ export function Overview({ items, stages, sites, filter, stageFilter, costFilter
           <div key={p.key} className="card tile">
             <div className="tile-label"><span className="dot" aria-hidden="true" style={{ background: p.color }} /><span>{p.label}</span></div>
             <div className="tile-value num">{p.count}</div>
-            <div className="small muted">{p.note}</div>
           </div>
         ))}
       </div>
@@ -323,7 +321,6 @@ export function Overview({ items, stages, sites, filter, stageFilter, costFilter
         <>
           <div className="sites-head">
             <h3 className="section-title" style={{ margin: 0 }}>By shipping line</h3>
-            {!phone && <span className="small muted">Select one or more lines to filter the shipments below</span>}
             <span className="sites-head-tools">
               {onManageLines && <button className="btn btn-s lines-manage" onClick={onManageLines} aria-haspopup="dialog">{Icon.plus()}Add or edit lines</button>}
               <button className="filter-all btn-s" aria-pressed={filter.all} onClick={filter.clear}>All lines</button>
@@ -762,7 +759,7 @@ interface FilePickerProps {
 }
 
 // Choose files or drop them on the box.
-export function FilePicker({ onPick, progress, errors = [], disabled, hint = 'PDF, images, Office files and more · up to 25 MB each' }: FilePickerProps) {
+export function FilePicker({ onPick, progress, errors = [], disabled, hint }: FilePickerProps) {
   const input = useRef<HTMLInputElement>(null);
   const [over, setOver] = useState(false);
   const take = (list: FileList | null) => { const files = [...(list || [])]; if (files.length) onPick(files); };
@@ -788,7 +785,7 @@ export function FilePicker({ onPick, progress, errors = [], disabled, hint = 'PD
         {busy && <span className="file-pick-bar" aria-hidden="true"><span style={{ transform: `scaleX(${pct / 100})` }} /></span>}
       </label>
       {busy && <span className="sr-only" role="status">Uploading, {pct} percent</span>}
-      {!busy && <p className="file-pick-hint">{hint}</p>}
+      {!busy && hint && <p className="file-pick-hint">{hint}</p>}
       {errors.length > 0 && (
         <p className="field-err" role="alert">
           {errors.length === 1 ? 'Not attached: ' : `${errors.length} files not attached: `}

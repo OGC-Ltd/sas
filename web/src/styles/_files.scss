@@ -68,7 +68,6 @@
 .ni-files-head { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; min-width: 0; }
 .ni-files-title { font-size: 13px; font-weight: 600; color: var(--ink); }
 .ni-files-count { flex: 0 0 auto; font-size: 12px; color: var(--ink-2); white-space: nowrap; }
-.ni-files-sub { margin-top: 2px; font-size: 12px; color: var(--muted); }
 .ni-files .file-pick { background: var(--surface); }
 .ni-files .file-pick:hover { background: var(--surface); border-color: var(--accent); }
 .ni-files .file-pick.is-over { background: var(--ok-bg); }

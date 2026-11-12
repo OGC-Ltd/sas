@@ -41,7 +41,7 @@ export function ShippingLines({ lines, act, onClose }: { lines: LineInfo[]; act:
       <header className="sheet-head">
         <div style={{ minWidth: 0 }}>
           <h2 id="lines-title" className="sheet-title">Shipping lines</h2>
-          <p className="sheet-sub">{plural(lines.length, 'line')}. RAI sees every line on the list.</p>
+          <p className="sheet-sub">{plural(lines.length, 'line')}</p>
         </div>
         <button type="button" className="icon-btn" onClick={() => ref.current?.close()} aria-label="Close">{Icon.close(18)}</button>
       </header>

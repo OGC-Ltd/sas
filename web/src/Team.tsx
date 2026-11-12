@@ -65,7 +65,6 @@ export function Team({ team, activity = [], canSend, act, onClose }: TeamProps) 
       <header className="sheet-head">
         <div style={{ minWidth: 0 }}>
           <h2 id="team-title" className="sheet-title">Team</h2>
-          <p className="sheet-sub">Everyone signs in with their own email, so every change is recorded against the person who made it.</p>
         </div>
         <button type="button" className="icon-btn" onClick={() => ref.current?.close()} aria-label="Close">{Icon.close(18)}</button>
       </header>
@@ -76,7 +75,6 @@ export function Team({ team, activity = [], canSend, act, onClose }: TeamProps) 
 
       {tab === 'activity' ? (
         <div className="sheet-body" role="tabpanel" aria-label="Activity">
-          <p className="small muted">Every change the team makes, newest first, with who made it. Only the SAS team sees this.</p>
           <ActivityList entries={activity} me={me} showItem initial={25} empty="No changes recorded yet. Changes are recorded from now on." />
         </div>
       ) : (
@@ -95,13 +93,13 @@ export function Team({ team, activity = [], canSend, act, onClose }: TeamProps) 
               ? <p id="team-email-msg" role="alert" className="field-err">{error}</p>
               : note
                 ? <p id="team-email-msg" role="status" className="team-note">{Icon.check(14)}{note}</p>
-                : <p id="team-email-msg" className="small muted">{canSend ? 'They’ll get an email saying they’ve been added.' : 'Email is not set up on this server, so nobody can sign in with email yet.'}</p>}
+                : null}
         </form>
 
         <div>
           <p className="label">{team.length === 1 ? '1 person' : `${team.length} people`}</p>
           {team.length === 0 ? (
-            <p className="small muted team-empty">Nobody yet. Add yourself first, then sign in with your email next time.</p>
+            <p className="small muted team-empty">Nobody yet.</p>
           ) : (
             <ul className="team-list">
               {team.map((m) => (
@@ -129,7 +127,6 @@ export function Team({ team, activity = [], canSend, act, onClose }: TeamProps) 
               ))}
             </ul>
           )}
-          {!me && team.length > 0 && <p className="small muted team-backup">You’re signed in with the backup code. Add your own email so you can sign in with it next time.</p>}
         </div>
       </div>
       )}

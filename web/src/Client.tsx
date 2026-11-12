@@ -57,7 +57,6 @@ function ClientDesktop({ data }: { data: Snapshot }) {
           <div className="decide-head">
             <div className="eyebrow">Shipment tracker · by SAS Logistics</div>
             <h1 className="decide-title">Your shipments</h1>
-            <p className="decide-sub">Every consignment SAS Logistics is handling for RAI, by shipping line, with the stage it has reached.</p>
           </div>
           <img className="hero-mascot" src="/up.webp" alt="" aria-hidden="true" />
         </section>
