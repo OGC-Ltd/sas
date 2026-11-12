@@ -344,7 +344,7 @@ function ShipmentFields({ f, set, data, tried, idp, reached = -1 }: ShipmentFiel
         <label className="label" htmlFor={`${idp}-location`}>Cargo location</label>
         <input id={`${idp}-location`} className="field" value={f.location} onChange={field('location')} autoComplete="off" maxLength={120}
           placeholder="e.g. port Dar-Es-Salaam" aria-describedby={`${idp}-where`} />
-        <p id={`${idp}-where`} className="small muted where-preview">RAI sees: {whereNow(f.title.trim() || 'This consignment', data.stages, f.stage, f.location)}</p>
+        <p id={`${idp}-where`} className="small muted where-preview">{whereNow(f.title.trim() || 'This consignment', data.stages, f.stage, f.location)}</p>
       </div>
 
       <div>
