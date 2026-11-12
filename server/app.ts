@@ -1238,8 +1238,8 @@ export function createApp(db: DatabaseSync, { webDist, filesDir = mkdtempSync(jo
     const start = day(b.startDate, 'Start date');
     const finish = day(b.finishDate, 'Finish date');
     if (start && finish && finish < start) throw new HttpError(400, 'invalid', 'The finish date is before the start date');
+    // No order between ETA and start: SAS often takes a shipment on after it has arrived.
     const eta = day(b.eta, 'ETA');
-    if (start && eta && eta < start) throw new HttpError(400, 'invalid', 'The ETA is before the start date');
     const siteIn = text(b.site, 'Shipping line', { max: 120 });
     const site = newLines.find((n) => n.toLowerCase() === siteIn.toLowerCase()) ?? lineName(projectId, siteIn);
     const dem = rate(b.demurrageRate, 'demurrage');
@@ -1445,6 +1445,25 @@ export function createApp(db: DatabaseSync, { webDist, filesDir = mkdtempSync(jo
     return hit;
   };
   type Planned = ImportRow & { it?: ItemRow; s?: Shipment };
+  // Two spellings of one shipping line: "PIL (Pacific International Lines)" is "Pacific
+  // International Lines (PIL)", "Emirates Shipping Line" is "Emirates Shipping Line (ESL)".
+  // Each name counts as itself, the part outside brackets and the part inside them.
+  const lineForms = (name: string) => {
+    const flat = (t: string) => t.toLowerCase().replace(/&/g, 'and').replace(/[^a-z0-9]+/g, ' ').trim();
+    const inside = /\(([^)]*)\)/.exec(name)?.[1] ?? '';
+    return new Set([flat(name), flat(name.replace(/\([^)]*\)/g, '')), flat(inside)].filter(Boolean));
+  };
+  const sameLine = (a: string, b: string) => { const fa = lineForms(a); return [...lineForms(b)].some((f) => fa.has(f)); };
+  // A money cell: a number, commas allowed; empty is nothing.
+  const amountCell = (v: unknown, what: string) => {
+    const t = cell(v).replace(/,/g, '');
+    if (!t) return null;
+    const n = Number(t);
+    if (!Number.isFinite(n) || n < 0) throw new HttpError(400, 'invalid', `${what} must be a number`);
+    return n;
+  };
+  // Puts one charge on a list in place of any of the same kind and name.
+  const setCharge = (list: Charge[], c: Charge) => [...list.filter((x) => !(x.kind === c.kind && x.name.toLowerCase() === c.name.toLowerCase())), c];
   const planImport = (projectId: number, rows: unknown) => {
     if (!Array.isArray(rows) || !rows.length) throw new HttpError(400, 'invalid', 'The spreadsheet has no shipments in it');
     if (rows.length > MAX_IMPORT) throw new HttpError(400, 'invalid', `Upload up to ${MAX_IMPORT} shipments at a time`);
@@ -1460,10 +1479,12 @@ export function createApp(db: DatabaseSync, { webDist, filesDir = mkdtempSync(jo
         seen.add(title.toLowerCase());
         const it = one<ItemRow>(db, 'SELECT * FROM items WHERE project_id = ? AND deleted_at IS NULL AND lower(title) = lower(?)', projectId, title);
         const prevLog = it ? logOf(it) : [];
-        const siteIn = cell(r?.site);
+        // A line on the list under another spelling takes the list's spelling.
+        const typed = cell(r?.site);
+        const known = typed ? lines.find((l) => sameLine(l.name, typed))?.name ?? newLines.find((n) => sameLine(n, typed)) : undefined;
+        const siteIn = known ?? typed;
         let newLine: string | null = null;
-        if (siteIn && siteIn.length <= 120 && !lines.some((l) => l.name.toLowerCase() === siteIn.toLowerCase())
-          && !newLines.some((n) => n.toLowerCase() === siteIn.toLowerCase())) {
+        if (siteIn && !known && siteIn.length <= 120) {
           newLines.push(siteIn);
           newLine = siteIn;
         }
@@ -1474,6 +1495,28 @@ export function createApp(db: DatabaseSync, { webDist, filesDir = mkdtempSync(jo
         if (cell(r?.info)) body.info = cell(r?.info);
         body.stage = importStage(r?.stage, it ? it.stage : STAGES[0]);
         for (const k of ['startDate', 'finishDate', 'eta']) if (cell(r?.[k])) body[k] = cell(r?.[k]);
+        // Money is in the row's currency, USD when the column is left out or empty.
+        const currency = cell(r?.currency).toUpperCase() || 'USD';
+        if (!CURRENCIES.includes(currency)) throw new HttpError(400, 'invalid', `Currency must be ${CURRENCIES.join(' or ')}`);
+        const taxes = amountCell(r?.taxes, 'Taxes and duties');
+        const lineCharge = amountCell(r?.lineCharge, 'Shipping line charge');
+        let list = (body.charges as Charge[] | undefined) ?? [];
+        if (taxes !== null) list = setCharge(list, { name: 'Taxes and duties', amount: taxes, currency, kind: 'tax' });
+        if (lineCharge !== null) list = setCharge(list, { name: 'Shipping line charge', amount: lineCharge, currency, kind: 'line' });
+        body.charges = list;
+        const dem = amountCell(r?.demurrage, 'Cost of demurrage per day');
+        const sto = amountCell(r?.storage, 'Cost of storage per day');
+        if (dem !== null) body.demurrageRate = { amount: dem, currency };
+        if (sto !== null) body.storageRate = { amount: sto, currency };
+        // The row's stage began on its start date, and its free days are that stage's.
+        const free = cell(r?.freeDays);
+        const startDay = cell(r?.startDate);
+        if (free || startDay) {
+          const log = ((body.stageLog as StageEntry[] | undefined) ?? []).filter((e) => e.stage !== body.stage);
+          const was = ((body.stageLog as StageEntry[] | undefined) ?? []).find((e) => e.stage === body.stage);
+          log.push({ stage: body.stage as string, enteredOn: startDay || was?.enteredOn || null, freeDays: (free || was?.freeDays) as number | null });
+          body.stageLog = log;
+        }
         const s = shipment(body, projectId, { exceptId: it?.id ?? 0, prevStage: it?.stage ?? null, prevLog, anyStage: true, newLines });
         const changes = it ? shipmentChanges(viewOf(it, prevLog), viewOf(s.cols, s.log)) : [];
         return { row, title: s.cols.title, action: it ? (changes.length ? 'update' : 'same') : 'add', changes, error: null, newLine, it, s };

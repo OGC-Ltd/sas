@@ -12,15 +12,22 @@ import type { ImportAction, ImportResult } from '../../shared/api';
 // every row and says what each would do (add, update, nothing, or what is wrong), and only
 // then, on "Save", are the good rows saved together. Rows with a problem are left out.
 
-// The columns, by their heading. Headings are matched loosely ("Consignment No." works).
+// The columns, by their heading, in the template's order. Headings are matched loosely
+// ("Consignment No." works). Money is in USD unless a Currency column says TZS.
 const COLUMNS = [
   { key: 'title', title: 'Consignment number', width: 22, match: ['consignment', 'consignmentnumber', 'consignmentno', 'consignmentnum'] },
-  { key: 'site', title: 'Shipping line', width: 30, match: ['shippingline', 'line', 'carrier'] },
-  { key: 'stage', title: 'Stage', width: 30, match: ['stage', 'stageno', 'stagenumber'] },
+  { key: 'site', title: 'Shipping line', width: 34, match: ['shippingline', 'line', 'carrier'] },
+  { key: 'stage', title: 'Stage', width: 34, match: ['stage', 'stageno', 'stagenumber'] },
   { key: 'info', title: 'Status update', width: 44, match: ['status', 'statusupdate', 'update'] },
-  { key: 'startDate', title: 'Start date', width: 14, match: ['startdate', 'start'] },
-  { key: 'finishDate', title: 'Finish date', width: 14, match: ['finishdate', 'finish', 'enddate'] },
-  { key: 'eta', title: 'ETA', width: 14, match: ['eta', 'expectedarrival', 'arrival'] }
+  { key: 'startDate', title: 'Start date', width: 13, match: ['startdate', 'start'] },
+  { key: 'finishDate', title: 'Finish date', width: 13, match: ['finishdate', 'finish', 'enddate'] },
+  { key: 'eta', title: 'ETA', width: 13, match: ['eta', 'expectedarrival', 'arrival'] },
+  { key: 'freeDays', title: 'Free Days', width: 11, match: ['freedays', 'free'] },
+  { key: 'demurrage', title: 'Cost of Demurrage Per Day', width: 16, match: ['costofdemurrageperday', 'demurrageperday', 'demurrage', 'demurragerate'] },
+  { key: 'storage', title: 'Cost of Storage Per Day', width: 16, match: ['costofstorageperday', 'storageperday', 'storage', 'storagerate'] },
+  { key: 'taxes', title: 'Taxes and Duties', width: 16, match: ['taxesandduties', 'taxesduties', 'taxes', 'duties'] },
+  { key: 'lineCharge', title: 'Add a Shipping Line Charge', width: 18, match: ['addashippinglinecharge', 'shippinglinecharge', 'shippinglinecharges', 'linecharge'] },
+  { key: 'currency', title: 'Currency', width: 10, match: ['currency'] }
 ] as const;
 type Key = (typeof COLUMNS)[number]['key'];
 type Row = Partial<Record<Key, string>> & { row: number };
@@ -80,18 +87,6 @@ export function ImportSheet({ stages, act, toast, onClose }: { stages: string[];
       sheet: 'Stages',
       data: [[{ value: 'No.', fontWeight: 'bold' as const }, { value: 'Stage', fontWeight: 'bold' as const }], ...stages.map((s, i) => [i + 1, s])],
       columns: [{ width: 6 }, { width: 44 }]
-    },
-    {
-      sheet: 'How to fill it in',
-      data: [
-        ['One row per consignment, on the Shipments sheet.'],
-        ['Consignment number: required. One already on the tracker is updated; a new one is added.'],
-        ['Shipping line: required for a new consignment. A line not on the list is added to it.'],
-        ['Stage: its number or its name (see the Stages sheet). Empty: stage 1 for a new one, unchanged for an update.'],
-        ['Dates: as Excel dates, or typed as 2026-11-20 or 20/11/2026.'],
-        ['An empty cell leaves that field as it is on the tracker.']
-      ],
-      columns: [{ width: 100 }]
     }
   ]).toFile('SAS shipments template.xlsx');
 
@@ -128,11 +123,10 @@ export function ImportSheet({ stages, act, toast, onClose }: { stages: string[];
   const newLines = [...new Set(result?.rows.map((r) => r.newLine).filter(Boolean))];
 
   return (
-    <dialog ref={ref} className="dialog sheet imp-sheet" onClose={onClose} aria-labelledby="imp-title" aria-describedby="imp-sub">
+    <dialog ref={ref} className="dialog sheet imp-sheet" onClose={onClose} aria-labelledby="imp-title">
       <header className="sheet-head">
         <div style={{ minWidth: 0 }}>
           <h2 id="imp-title" className="sheet-title">Upload shipments from Excel</h2>
-          <p id="imp-sub" className="sheet-sub">Every row is checked first. Nothing is saved until you choose Save.</p>
         </div>
         <button type="button" className="icon-btn" onClick={close} aria-label="Close">{Icon.close(18)}</button>
       </header>
@@ -150,7 +144,6 @@ export function ImportSheet({ stages, act, toast, onClose }: { stages: string[];
             </span>
           </label>
           <p className="file-pick-hint">
-            Columns: {COLUMNS.map((c) => c.title).join(', ')}.{' '}
             <button type="button" className="btn-link" onClick={() => { void template(); }}>Download the template</button>
           </p>
         </div>
@@ -186,7 +179,6 @@ export function ImportSheet({ stages, act, toast, onClose }: { stages: string[];
       </div>
 
       <footer className="sheet-foot">
-        {result && count('error') > 0 && saving > 0 && <p className="small muted" style={{ marginRight: 'auto' }}>Rows with a problem are left out. Fix them and upload again.</p>}
         <button type="button" className="btn btn-s" onClick={close}>Cancel</button>
         <button type="button" className="btn btn-p" disabled={!saving || busy || act.isPending} aria-busy={act.isPending} onClick={save}>
           {act.isPending ? 'Saving…' : saving ? `Save ${plural(saving, 'shipment')}` : 'Save'}

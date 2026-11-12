@@ -289,7 +289,8 @@ test('a shipment: consignment number, shipping line, a fixed stage, dates and ch
   assert.equal((await a('/p/items', 'POST', { ...ship, title: 'X1', startDate: '2026-11-20', finishDate: '2026-11-01' })).status, 400);
   assert.equal((await a('/p/items', 'POST', { ...ship, title: 'X1', startDate: '20 Nov' })).status, 400);
   assert.equal((await a('/p/items', 'POST', { ...ship, title: 'X1', eta: '12/11/2026' })).status, 400);
-  assert.equal((await a('/p/items', 'POST', { ...ship, title: 'X1', eta: '2026-10-30' })).status, 400);
+  // An ETA before the start is fine: SAS often takes a shipment on after it has arrived.
+  assert.equal((await a('/p/items', 'POST', { ...ship, title: 'X0', eta: '2026-10-30' })).status, 200);
   assert.equal((await a('/p/items', 'POST', { ...ship, title: 'X1', charges: [{ name: 'Duty', amount: -1, currency: 'TZS' }] })).status, 400);
   assert.equal((await a('/p/items', 'POST', { ...ship, title: 'X1', charges: [{ name: 'Duty', amount: 5, currency: 'EUR' }] })).status, 400);
   assert.equal((await a('/p/items', 'POST', { ...ship, title: 'X1', charges: [{ name: 'Duty', amount: 5, currency: 'TZS', kind: 'storage' }] })).status, 400);
@@ -1044,19 +1045,24 @@ test('spreadsheet upload: every row checked first, then the good rows saved toge
   const c = await signIn(link.code, link.token);
   const before = item((await a('/p')).body, 1);
   const rowsIn = [
-    { row: 2, title: 'XLS0000001', site: 'maersk', stage: '5', startDate: '2026-11-01' },
+    { row: 2, title: 'XLS0000001', site: 'maersk', stage: '5', startDate: '2026-11-01', freeDays: '5', demurrage: '90', storage: '40', taxes: '24,400', lineCharge: '385' },
     { row: 3, title: 'MSKU0000001', info: 'Updated from Excel' },
     { row: 4, title: 'XLS0000002', site: 'Evergreen Line', stage: 'receiving' },
     { row: 5, title: '', site: 'Maersk' },
     { row: 6, title: 'XLS0000003', site: 'Maersk', stage: 'Docking' },
     { row: 7, title: 'xls0000001', site: 'Maersk' },
-    { row: 8, title: 'XLS0000004', site: 'Maersk', eta: '20/11/2026' }
+    { row: 8, title: 'XLS0000004', site: 'Maersk', eta: '20/11/2026' },
+    { row: 9, title: 'XLS0000005', site: 'PIL (Pacific International Lines)', taxes: '1000', currency: 'tzs' },
+    { row: 10, title: 'XLS0000006', site: 'Maersk', currency: 'EUR' }
   ];
   // Checking saves nothing.
   let r = await a('/p/items/import', 'POST', { rows: rowsIn });
   assert.equal(r.status, 200, JSON.stringify(r.body));
   const check = r.body as unknown as ImportResult;
-  assert.deepEqual(check.rows.map((x) => x.action), ['add', 'update', 'add', 'error', 'error', 'error', 'error']);
+  assert.deepEqual(check.rows.map((x) => x.action), ['add', 'update', 'add', 'error', 'error', 'error', 'error', 'add', 'error']);
+  // Another spelling of a line on the list is that line, not a new one.
+  assert.equal(check.rows[7].newLine, null);
+  assert.match(check.rows[8].error!, /Currency must be TZS or USD/);
   assert.deepEqual(check.rows[1].changes, [`Status: ${before.info} → Updated from Excel`]);
   assert.equal(check.rows[2].newLine, 'Evergreen Line');
   assert.match(check.rows[4].error!, /No stage called “Docking”/);
@@ -1069,16 +1075,30 @@ test('spreadsheet upload: every row checked first, then the good rows saved toge
   // Saving: the good rows go in; the rest are skipped.
   r = await a('/p/items/import', 'POST', { rows: rowsIn, commit: true });
   assert.equal(r.status, 200, JSON.stringify(r.body));
-  assert.deepEqual(r.body.import.imported, { added: 2, updated: 1, skipped: 4 });
+  assert.deepEqual(r.body.import.imported, { added: 3, updated: 1, skipped: 5 });
   const added = r.body.items.find((i) => i.title === 'XLS0000001')!;
-  // A row may start at any stage; only that stage gets today as its day.
+  // A row may start at any stage; its start date is the day that stage began, with its free days.
   assert.deepEqual([added.site, added.stage, added.startDate], ['Maersk', STAGES[4], '2026-11-01']);
-  assert.deepEqual(added.stageLog.map((e) => e.enteredOn), [null, null, null, null, darToday()]);
+  assert.deepEqual(added.stageLog.map((e) => [e.enteredOn, e.freeDays]), [[null, null], [null, null], [null, null], [null, null], ['2026-11-01', 5]]);
+  assert.deepEqual([added.demurrageRate, added.storageRate], [{ amount: 90, currency: 'USD' }, { amount: 40, currency: 'USD' }]);
+  assert.deepEqual(added.charges, [
+    { name: 'Taxes and duties', amount: 24400, currency: 'USD', kind: 'tax' },
+    { name: 'Shipping line charge', amount: 385, currency: 'USD', kind: 'line' }
+  ]);
+  const pil = r.body.items.find((i) => i.title === 'XLS0000005')!;
+  assert.deepEqual([pil.site, pil.charges[0].currency], ['Pacific International Lines (PIL)', 'TZS']);
+  // Without a start date, the stage it was put at begins today.
+  assert.equal(r.body.items.find((i) => i.title === 'XLS0000002')!.stageLog.at(-1)!.enteredOn, darToday());
   assert.ok(r.body.sites.includes('Evergreen Line'));
   // The update kept everything the row left empty.
   const updated = item(r.body, 1);
   assert.deepEqual([updated.info, updated.site, updated.stage, updated.charges], ['Updated from Excel', before.site, before.stage, before.charges]);
-  assert.equal(r.body.activity.find((x) => x.action === 'Uploaded a spreadsheet')!.detail, '2 shipments added, 1 updated, 4 rows skipped');
+  assert.equal(r.body.activity.find((x) => x.action === 'Uploaded a spreadsheet')!.detail, '3 shipments added, 1 updated, 5 rows skipped');
+
+  // Uploading the same amounts again changes nothing; a new amount replaces the old one.
+  r = await a('/p/items/import', 'POST', { rows: [{ row: 2, title: 'XLS0000001', taxes: '24400', lineCharge: '400' }] });
+  assert.deepEqual((r.body as unknown as ImportResult).rows[0].changes,
+    ['Charges: Taxes and duties USD 24,400, Shipping line charge (line) USD 385 → Taxes and duties USD 24,400, Shipping line charge (line) USD 400']);
 });
 
 test('update emails: clients hear how shipments move, the team about free days; one email each; each can turn them off', async () => {
