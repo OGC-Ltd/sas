@@ -863,15 +863,15 @@ export function createApp(db: DatabaseSync, { webDist, filesDir = mkdtempSync(jo
   };
 
   // ---- notice emails ----
-  // By the kind of person: clients hear how shipments move (added, a new stage, finished);
-  // the team hears when a finish date is close. Both hear every other change to a shipment
+  // By the kind of person: clients hear when a shipment is added; both hear it move to a
+  // new stage and finish; the team hears when a finish date is close. Both hear every other change to a shipment
   // and its documents, free days running out, and the demurrage and storage building up;
   // a team member is not emailed the changes they made themselves.
   // Each person's emails can be turned off. Notices wait noticeMailMs and then go out
   // together, one email per person, so a spreadsheet upload sends one summary, not dozens.
   type Audience = 'client' | 'team';
   const MAIL_TO: Record<NoticeKind, Audience[]> = {
-    created: ['client'], stage: ['client'], finalized: ['client'], due_soon: ['team'],
+    created: ['client'], stage: ['client', 'team'], finalized: ['client', 'team'], due_soon: ['team'],
     free_days: ['client', 'team'], change: ['client', 'team'], charges: ['client', 'team']
   };
   const mailBase = () => (process.env.BASE_URL || 'https://sas.raioperations.com').replace(/\/$/, '');

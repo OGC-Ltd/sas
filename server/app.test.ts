@@ -1102,7 +1102,7 @@ test('spreadsheet upload: every row checked first, then the good rows saved toge
     ['Shipping line charge (line): USD 385 → USD 400']);
 });
 
-test('update emails: clients hear how shipments move, both hear every change and the charges; one email each; each can turn them off', async () => {
+test('update emails: clients hear how shipments move, the team hears stage moves, both hear every change and the charges; one email each; each can turn them off', async () => {
   const mail = fakeMail();
   try {
     const a = await signIn(ADMIN);
@@ -1141,7 +1141,9 @@ test('update emails: clients hear how shipments move, both hear every change and
     assert.equal(team.length, 1);
     assert.match(team[0].text, /  • Free days at Export Customs Clearance ran out/);
     assert.match(team[0].text, /4 days over the free days/);
-    // Stage moves and new shipments are RAI's; the team's section has only the changes and charges.
+    // The team hears the stage move too (its section opens with where the cargo is now);
+    // a new shipment stays RAI's news.
+    assert.match(team[0].text, /MAIL0000001 is currently in stage 2 export customs clearance port Dar-Es-Salaam\./);
     assert.doesNotMatch(team[0].text, /New shipment/);
 
     // A rate typed in: the change says so, and tomorrow's charges carry the amounts. Charges are once a day.
