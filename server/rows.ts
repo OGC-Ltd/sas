@@ -153,6 +153,11 @@ export type NotificationRow = {
   kind: NoticeKind;
   text: string;
   created_at: string;
+  actor: string | null;
+  state: string | null;
+  // From the shipment, when read with it.
+  stage?: string;
+  location?: string | null;
   no: number;
   title: string;
   site: string;

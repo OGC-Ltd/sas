@@ -10,7 +10,7 @@ Built from [project-manager](https://github.com/OGC-Ltd/project-manager): sign-i
 
 Fixed, in this order (`STAGES` in `server/app.ts`). A shipment's progress bar is its place in the list.
 
-1. Origin Loading & Port Handling
+1. Origin & Port Loading
 2. Export Customs Clearance
 3. Vessel Departure
 4. Ocean Transit (Main Carriage)
@@ -51,7 +51,7 @@ Charges are of two kinds: taxes and duties, and shipping line charges. Documents
 
 ### Update emails
 
-By the kind of person: client people get an email when a shipment is added, moves to a new stage or finishes; team members get one when a finish date is 3 days off or free days run out (the last free day is today or tomorrow, and again once they are used up). Notices wait a minute and go out as one email per person, so an upload sends one summary. Each person's emails can be turned off: **Updates** next to a client person under Client access, **Alerts** next to a team member under Team.
+By the kind of person: client people get an email when a shipment is added, moves to a new stage, changes cargo location or finishes; team members get one when a finish date is 3 days off. Both get one for every other change to a shipment (status, dates, charges, rates, free days, Port Exit details, documents added, moved or removed), when free days end (the last free day is today or tomorrow, and again once they are used up), and once a day from 07:00 while a shipment's current stage is past its free days, with the demurrage and storage so far. A team member is not emailed their own changes. Saves by the same person fold into one notice while it waits, so typing in the editor sends one email. Notices wait a minute and go out as one email per person, so an upload sends one summary. Each person's emails can be turned off: **Updates** next to a client person under Client access, **Alerts** next to a team member under Team.
 
 ## Who sees what
 
@@ -141,6 +141,7 @@ All settings are environment variables. In Docker they come from `.env` (see [`.
 | `COOKIE_SECURE` | off (`1` in Docker) | Send the session cookie over HTTPS only |
 | `TRUST_PROXY` | off (`1` in Docker) | Proxy hops to trust for the client’s IP, so sign-in limits count each client separately |
 | `MAIL_TRAP` | — | Mailtrap sending token. Turns on team sign-in by email, the note to someone added to the team, and emailing a client's link and code |
+| `FX_KEY` | — | ExchangeRate-API key. The server fetches the USD, KES and TZS rates against the US dollar once every two days, keeps them in the database (a failed fetch keeps the last ones) and sends them to the pages as `fx`. Without it there are no rates |
 | `MAIL_FROM_EMAIL` | `no-reply@sas.raioperations.com` | Sender address; must be on `sas.raioperations.com`, the domain verified in Mailtrap (the token only works for it) |
 
 ## Client access

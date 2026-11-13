@@ -336,6 +336,13 @@ function migrate(db: DatabaseSync) {
     PRIMARY KEY (item_id, stage)
   )`);
   if (!hadStages) backfillStageDates(db);
+  // Exchange rates against one base currency (USD), fetched every two days (see fx.ts).
+  db.exec(`CREATE TABLE IF NOT EXISTS fx_rates (
+    base TEXT PRIMARY KEY,
+    rates TEXT NOT NULL,
+    fetched_at TEXT NOT NULL,
+    source_updated TEXT
+  )`);
   const cols = columns(db, 'links');
   for (const [name, type] of [['label', "TEXT NOT NULL DEFAULT ''"], ['code', 'TEXT'], ['expires_at', 'TEXT'], ['last_used_at', 'TEXT']]) {
     if (!cols.has(name)) db.exec(`ALTER TABLE links ADD COLUMN ${name} ${type}`);
@@ -350,6 +357,9 @@ function migrate(db: DatabaseSync) {
 
   allowRejected(db);
   widenNoticeKinds(db);
+  // notifications.actor: who made a change (a team member is not emailed their own);
+  // notifications.state: what a change notice was worked out from, while it can still grow.
+  for (const c of ['actor', 'state']) if (!columns(db, 'notifications').has(c)) db.exec(`ALTER TABLE notifications ADD COLUMN ${c} TEXT`);
 
   // files.feedback_id: set on a file a client attached to their feedback; NULL for the
   // team's review files. reads.last_feedback_id: how far the team has seen feedback.
@@ -364,6 +374,7 @@ function migrate(db: DatabaseSync) {
   if (!columns(db, 'reads').has('last_feedback_id')) db.exec('ALTER TABLE reads ADD COLUMN last_feedback_id INTEGER NOT NULL DEFAULT 0');
 
   moveCommentsToMessages(db);
+  renameStage(db, 'Origin Loading & Port Handling', 'Origin & Port Loading');
 
   if (process.env.NODE_ENV === 'production') resetProductionChatInbox(db);
 
@@ -472,20 +483,32 @@ function backfillStageDates(db: DatabaseSync) {
   });
 }
 
+// A stage renamed after shipments were saved under its old name: their current stage, the
+// stages they reached, and the "before" copy an edit keeps to fold later edits into one
+// history line (it lists free days by stage name). Entries already written, notices
+// included, keep the words they were written with. Safe to run on every start.
+function renameStage(db: DatabaseSync, from: string, to: string) {
+  tx(db, () => {
+    db.prepare('UPDATE items SET stage = ? WHERE stage = ?').run(to, from);
+    db.prepare('UPDATE item_stages SET stage = ? WHERE stage = ?').run(to, from);
+    db.prepare('UPDATE activity SET before_state = REPLACE(before_state, ?, ?) WHERE before_state LIKE ?').run(JSON.stringify(from).slice(1, -1), JSON.stringify(to).slice(1, -1), `%${from}%`);
+  });
+}
+
 // Two notice kinds joined later: a shipment moving to a new stage, and its free days
 // running out. The CHECK on notifications.kind is widened the same way as allowRejected.
 function widenNoticeKinds(db: DatabaseSync) {
   const sqlOf = () => (db.prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'notifications'").get() as { sql: string }).sql;
-  if (sqlOf().includes("'free_days'")) return;
+  if (sqlOf().includes("'charges'")) return;
   db.exec('PRAGMA foreign_keys = OFF');
   try {
     tx(db, () => {
       const indexes = (db.prepare("SELECT sql FROM sqlite_master WHERE type = 'index' AND tbl_name = 'notifications' AND sql IS NOT NULL").all() as { sql: string }[])
         .map((r) => r.sql);
       const sql = sqlOf()
-        .replace("'created','due_soon','finalized')", "'created','due_soon','finalized','stage','free_days')")
+        .replace(/'created','due_soon','finalized'(,'stage','free_days')?\)/, "'created','due_soon','finalized','stage','free_days','change','charges')")
         .replace(/^CREATE TABLE\s+(?:IF NOT EXISTS\s+)?("?)\w+\1/, 'CREATE TABLE notifications__new');
-      if (!sql.includes("'free_days'")) throw new Error('could not widen notification kinds');
+      if (!sql.includes("'charges'")) throw new Error('could not widen notification kinds');
       db.exec(sql);
       db.exec('INSERT INTO notifications__new SELECT * FROM notifications');
       db.exec('DROP TABLE notifications');

@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createHash, randomBytes, randomInt, timingSafeEqual } from 'node:crypto';
 import { mailReady, sendMail, personCodeEmail, teamCodeEmail, noticesEmail, MailError } from './mail.ts';
+import type { NoticeShipment } from './mail.ts';
 import { tx, createClientLink, newCode, normaliseCode, linkStatus, adminDigits, DAY, DEFAULT_DAYS, projectLines } from './db.ts';
 import type { LineRow } from './db.ts';
 import type {
@@ -15,13 +16,14 @@ import type {
   ActivityEntry, Charge, Chat, ChatMessage, ClientLink, DocKind, Feedback, FileInfo, ImportResult, ImportRow, Item, LinkStatus, Notice, NoticeKind, Notices,
   PresencePayload, PresenceState, Rate, ReviewEvent, Role, Session, Snapshot, StageEntry
 } from '../shared/api.ts';
-import { darToday, stageClocks } from '../shared/fees.ts';
+import { darToday, fees, stageClocks } from '../shared/fees.ts';
 import { whereNow } from '../shared/where.ts';
+import { fxRates, startFx } from './fx.ts';
 
 // The shipment stages SAS Logistics reports on, in order. Fixed: SAS picks one per
 // shipment and cannot rename them. A shipment's progress is its place in this list.
 export const STAGES = [
-  'Origin Loading & Port Handling',
+  'Origin & Port Loading',
   'Export Customs Clearance',
   'Vessel Departure',
   'Ocean Transit (Main Carriage)',
@@ -36,6 +38,8 @@ export const STAGES = [
   'Delivery Order & Port Clearance',
   'Final Port Exit & Destination Transit'
 ];
+// Stages that were renamed, old name (lower case) to new: an older Excel sheet still imports.
+export const STAGE_RENAMES: Record<string, string> = { 'origin loading & port handling': 'Origin & Port Loading' };
 export const CURRENCIES = ['TZS', 'USD'];
 const CHARGE_KINDS = ['tax', 'line'];
 const DOC_KINDS = ['bl', 'shipping'];
@@ -365,6 +369,7 @@ export function snapshot(db: DatabaseSync, projectId: number, role: Role, linkId
     sites,
     stages: STAGES,
     currencies: CURRENCIES,
+    fx: fxRates(db),
     items: items.map((r): Item => ({
       ...itemRow(r, stageRows[r.id] || []), unread: unread[r.no] || 0, events: byNo[r.no] || [], files: files[r.id] || [], feedback: feedback[r.no] || [],
       ...(role === 'admin' ? { feedbackUnread: feedbackUnread[r.no] || 0, history: history[r.id] || [] } : {})
@@ -453,9 +458,15 @@ export interface AppOptions {
   secureCookies?: boolean;
   // How long notice emails wait to be gathered into one per person. Default a minute.
   noticeMailMs?: number;
+  // ExchangeRate-API key (default FX_KEY) and the fetch it uses; tests give their own.
+  fxKey?: string;
+  fxFetch?: typeof fetch;
+  // The hour, in Dar es Salaam, from which the day's demurrage and storage notices go out.
+  chargesHour?: number;
 }
 
-export function createApp(db: DatabaseSync, { webDist, filesDir = mkdtempSync(join(tmpdir(), 'pm-files-')), secureCookies = process.env.COOKIE_SECURE === '1', noticeMailMs = 60 * 1000 }: AppOptions = {}) {
+export function createApp(db: DatabaseSync, { webDist, filesDir = mkdtempSync(join(tmpdir(), 'pm-files-')), secureCookies = process.env.COOKIE_SECURE === '1', noticeMailMs = 60 * 1000, chargesHour = 7,
+  fxKey = process.env.FX_KEY || '', fxFetch = fetch }: AppOptions = {}) {
   mkdirSync(filesDir, { recursive: true });
   const cleanupExpiredItems = () => {
     try {
@@ -828,15 +839,16 @@ export function createApp(db: DatabaseSync, { webDist, filesDir = mkdtempSync(jo
   const LAST_STAGE = STAGES[STAGES.length - 1];
   const stageAt = (s: string) => `stage ${STAGES.indexOf(s) + 1} of ${STAGES.length}, ${s}`;
   const reader = (req: Request) => (req.role === 'admin' ? `team:${req.actor}` : `link:${req.linkId}`);
-  const NOTICE_SQL = `SELECT n.*, i.no, i.title, i.site FROM notifications n JOIN items i ON i.id = n.item_id
+  const NOTICE_SQL = `SELECT n.*, i.no, i.title, i.site, i.stage, i.location FROM notifications n JOIN items i ON i.id = n.item_id
                       WHERE i.deleted_at IS NULL`;
   const noticeOf = (n: NotificationRow, read: boolean): Notice =>
     ({ id: n.id, kind: n.kind, no: n.no, title: n.title, site: n.site, text: n.text, at: n.created_at, read });
   // Notices written in the open transaction, sent once it commits.
   let unsent: number[] = [];
-  const addNotice = (projectId: number, itemId: number, kind: NoticeKind, text: string, dedupe: string | null = null) => {
-    const r = db.prepare('INSERT OR IGNORE INTO notifications (project_id, item_id, kind, text, dedupe) VALUES (?, ?, ?, ?, ?)')
-      .run(projectId, itemId, kind, text, dedupe);
+  const addNotice = (projectId: number, itemId: number, kind: NoticeKind, text: string, dedupe: string | null = null,
+    extra: { actor?: string | null; state?: string | null } = {}) => {
+    const r = db.prepare('INSERT OR IGNORE INTO notifications (project_id, item_id, kind, text, dedupe, actor, state) VALUES (?, ?, ?, ?, ?, ?, ?)')
+      .run(projectId, itemId, kind, text, dedupe, extra.actor ?? null, extra.state ?? null);
     if (r.changes) unsent.push(Number(r.lastInsertRowid));
   };
   const flushNotices = () => {
@@ -852,10 +864,16 @@ export function createApp(db: DatabaseSync, { webDist, filesDir = mkdtempSync(jo
 
   // ---- notice emails ----
   // By the kind of person: clients hear how shipments move (added, a new stage, finished);
-  // the team hears what needs acting on (a finish date close, free days running out).
+  // the team hears when a finish date is close. Both hear every other change to a shipment
+  // and its documents, free days running out, and the demurrage and storage building up;
+  // a team member is not emailed the changes they made themselves.
   // Each person's emails can be turned off. Notices wait noticeMailMs and then go out
   // together, one email per person, so a spreadsheet upload sends one summary, not dozens.
-  const MAIL_TO: Record<NoticeKind, 'client' | 'team'> = { created: 'client', stage: 'client', finalized: 'client', due_soon: 'team', free_days: 'team' };
+  type Audience = 'client' | 'team';
+  const MAIL_TO: Record<NoticeKind, Audience[]> = {
+    created: ['client'], stage: ['client'], finalized: ['client'], due_soon: ['team'],
+    free_days: ['client', 'team'], change: ['client', 'team'], charges: ['client', 'team']
+  };
   const mailBase = () => (process.env.BASE_URL || 'https://sas.raioperations.com').replace(/\/$/, '');
   const mailQueue = new Map<string, { team: boolean; ids: Set<number> }>();
   let mailTimer: ReturnType<typeof setTimeout> | null = null;
@@ -866,11 +884,13 @@ export function createApp(db: DatabaseSync, { webDist, filesDir = mkdtempSync(jo
     : all<{ email: string }>(db, 'SELECT email FROM team_members WHERE project_id = ? AND notify = 1', projectId));
   const queueMail = (n: NotificationRow) => {
     if (!mailReady()) return;
-    const who = MAIL_TO[n.kind];
-    for (const { email } of recipientsFor(n.project_id, who)) {
-      const q = mailQueue.get(email) ?? { team: who === 'team', ids: new Set<number>() };
-      q.ids.add(n.id);
-      mailQueue.set(email, q);
+    for (const who of MAIL_TO[n.kind]) {
+      for (const { email } of recipientsFor(n.project_id, who)) {
+        if (who === 'team' && n.actor && email.toLowerCase() === n.actor.toLowerCase()) continue;
+        const q = mailQueue.get(email) ?? { team: who === 'team', ids: new Set<number>() };
+        q.ids.add(n.id);
+        mailQueue.set(email, q);
+      }
     }
     if (mailQueue.size && !mailTimer) {
       mailTimer = setTimeout(() => { void sendQueuedMail(); }, noticeMailMs);
@@ -882,6 +902,20 @@ export function createApp(db: DatabaseSync, { webDist, filesDir = mkdtempSync(jo
   const mailed = new Set<number>();
   const mailWaiting = (n: NotificationRow) => [...mailQueue.values()].some((q) => q.ids.has(n.id))
     || (!mailed.has(n.id) && Date.now() - Date.parse(n.created_at) < noticeMailMs);
+  // An email's notices, one section per shipment in the order they happened. Each section
+  // opens with where the cargo is now, so a notice's own "is currently in stage" sentence
+  // is left out of its lines; a stage move then needs no line of its own.
+  const byShipment = (notices: NotificationRow[]): NoticeShipment[] => {
+    const out = new Map<number, NoticeShipment>();
+    for (const n of notices) {
+      const s = out.get(n.no) ?? { title: n.title, site: n.site, where: whereNow(n.title, STAGES, n.stage!, n.location), lines: [] };
+      out.set(n.no, s);
+      const at = n.text.indexOf(`${n.title} is currently in stage`);
+      const rest = (at < 0 ? n.text : n.text.slice(0, at)).trim();
+      for (const l of rest.split('\n')) if (l.trim()) s.lines.push(l.trim());
+    }
+    return [...out.values()];
+  };
   const sendQueuedMail = async () => {
     if (mailTimer) clearTimeout(mailTimer);
     mailTimer = null;
@@ -892,7 +926,7 @@ export function createApp(db: DatabaseSync, { webDist, filesDir = mkdtempSync(jo
       const notices = [...q.ids].map((id) => one<NotificationRow>(db, `${NOTICE_SQL} AND n.id = ?`, id)).filter((n): n is NotificationRow => !!n);
       if (!notices.length) continue;
       try {
-        await sendMail({ to: [email], ...noticesEmail(notices, mailBase(), q.team), category: 'shipment-updates' });
+        await sendMail({ to: [email], ...noticesEmail(byShipment(notices), mailBase(), q.team), category: 'shipment-updates' });
       } catch (e) {
         console.error('Could not email shipment updates to', email, e instanceof Error ? e.message : e);
       }
@@ -929,13 +963,47 @@ export function createApp(db: DatabaseSync, { webDist, filesDir = mkdtempSync(jo
       if (c.left === null || c.left > 1) continue;
       const lastFree = plusDays(it.entered_on, it.free_days - 1);
       const key = `free:${it.id}:${it.stage}:${it.entered_on}:${it.free_days}`;
+      const rates = dailyRates(it);
       if (c.left < 0) {
-        addNotice(it.project_id, it.id, 'free_days', `Free days at ${it.stage} ran out on ${shortDay(lastFree)}. Demurrage and storage now add up each day.`, `${key}:over`);
+        addNotice(it.project_id, it.id, 'free_days', `Free days at ${it.stage} ran out on ${shortDay(lastFree)}. ${rates} now add up each day.`, `${key}:over`);
       } else {
-        addNotice(it.project_id, it.id, 'free_days', `Free days at ${it.stage} end ${c.left === 0 ? 'today' : 'tomorrow'}, ${shortDay(lastFree)}. Demurrage and storage start the day after.`, `${key}:ending`);
+        addNotice(it.project_id, it.id, 'free_days', `Free days at ${it.stage} end ${c.left === 0 ? 'today' : 'tomorrow'}, ${shortDay(lastFree)}. ${rates} start the day after.`, `${key}:ending`);
       }
     }
+    sweepCharges(projectId);
   };
+  // "Demurrage USD 90 a day and storage TZS 40,000 a day", or without amounts when no rate is set.
+  const perDay = (amount: number | null, currency: string | null) => (amount === null || !currency ? null : `${currency} ${amount.toLocaleString('en-US')} a day`);
+  const dailyRates = (it: Pick<ItemRow, 'demurrage_rate' | 'demurrage_currency' | 'storage_rate' | 'storage_currency'>) => {
+    const d = perDay(it.demurrage_rate, it.demurrage_currency);
+    const s = perDay(it.storage_rate, it.storage_currency);
+    return d || s ? `Demurrage${d ? ` ${d}` : ''} and storage${s ? ` ${s}` : ''}` : 'Demurrage and storage';
+  };
+  // Once a day, from 07:00 in Dar es Salaam, the running demurrage and storage of every
+  // shipment whose current stage is past its free days. A shipment at the last stage has
+  // left the port, so nothing more builds up.
+  const sweepCharges = (projectId: number | null) => {
+    if (new Date(Date.now() + LOCAL_OFFSET_MS).getUTCHours() < chargesHour) return;
+    const now = today();
+    const items = all<ItemRow>(db, `SELECT * FROM items WHERE deleted_at IS NULL AND stage != ? ${projectId === null ? '' : 'AND project_id = ?'}`,
+      LAST_STAGE, ...(projectId === null ? [] : [projectId]));
+    for (const it of items) {
+      const stageLog = logOf(it);
+      const f = fees({ stageLog, demurrageRate: rateOf(it.demurrage_rate, it.demurrage_currency), storageRate: rateOf(it.storage_rate, it.storage_currency) }, now);
+      const current = f.clocks.at(-1);
+      if (!current || current.daysOver <= 0) continue;
+      const money = (r: Rate | null) => (r ? `${r.currency} ${r.amount.toLocaleString('en-US')}` : null);
+      const d = money(f.demurrage);
+      const s = money(f.storage);
+      const so = d || s ? ` Demurrage${d ? ` ${d}` : ' (no rate set)'} and storage${s ? ` ${s}` : ' (no rate set)'} so far.` : ' No daily rate is set for demurrage or storage.';
+      addNotice(it.project_id, it.id, 'charges',
+        `${plural(current.daysOver, 'day')} over the free days at ${it.stage}.${so}`, `charges:${it.id}:${now}`);
+    }
+  };
+  // Exchange rates every two days; open pages reload to pick them up.
+  startFx(db, fxKey, fxFetch, () => {
+    for (const { id } of all<{ id: number }>(db, 'SELECT id FROM projects')) notify(id);
+  });
   const dueTimer = setInterval(() => {
     try {
       tx(db, () => sweepDue());
@@ -1301,11 +1369,35 @@ export function createApp(db: DatabaseSync, { webDist, filesDir = mkdtempSync(jo
   };
   // Charges are compared as they read, so one saved before charge kinds existed is unchanged.
   const shown = (v: View, k: string) => (k === 'charges' ? chargeText(v.charges) : String(v[k] ?? ''));
-  const shipmentChanges = (before: View, after: View) => FIELD_LABELS
-    .filter(([k]) => shown(before, k) !== shown(after, k))
-    .map(([k, label]) => (k === 'charges'
-      ? `${label}: ${clip(chargeText(before.charges))} → ${clip(chargeText(after.charges))}`
-      : `${label}: ${clip(before[k])} → ${clip(after[k])}`));
+  // Stage and cargo location have notices of their own, so a change notice leaves them out.
+  const OWN_NOTICE = new Set(['stage', 'location']);
+  // Free days and charges are lists, so they change one entry at a time: "Free days at
+  // Receiving: 5 → 7", "Taxes and duties: USD 24,400 → USD 25,000". A notice shows values
+  // in full; the history clips long ones.
+  const freeDaysMap = (v: string | number | null | undefined) => new Map(String(v ?? '').split(', ').filter(Boolean)
+    .map((e) => /^(.*) (\d+)$/.exec(e)).filter((m): m is RegExpExecArray => !!m).map((m) => [m[1], m[2]] as [string, string]));
+  const chargeMap = (json: string | number | null | undefined) => new Map(chargeList(typeof json === 'string' ? json : null)
+    .map((c) => [`${c.name}${c.kind === 'line' ? ' (line)' : ''}`, `${c.currency} ${Number(c.amount).toLocaleString('en-US')}`] as [string, string]));
+  const entryChanges = (label: (name: string) => string, before: Map<string, string>, after: Map<string, string>, cut: (v: unknown) => string) => {
+    const out: string[] = [];
+    for (const [name, was] of before) {
+      const now = after.get(name);
+      if (now === undefined) out.push(`${label(name)}: ${cut(was)} → —`);
+      else if (now !== was) out.push(`${label(name)}: ${cut(was)} → ${cut(now)}`);
+    }
+    for (const [name, now] of after) if (!before.has(name)) out.push(`${label(name)}: — → ${cut(now)}`);
+    return out;
+  };
+  const shipmentChanges = (before: View, after: View, forNotice = false) => {
+    const cut = forNotice ? (v: unknown) => String(v ?? '').replace(/\s+/g, ' ').trim() || '—' : clip;
+    return FIELD_LABELS
+      .filter(([k]) => !(forNotice && OWN_NOTICE.has(k)) && shown(before, k) !== shown(after, k))
+      .flatMap(([k, label]) => (k === 'charges'
+        ? entryChanges((n) => n, chargeMap(before.charges), chargeMap(after.charges), cut)
+        : k === 'free_days'
+          ? entryChanges((n) => `Free days at ${n}`, freeDaysMap(before.free_days), freeDaysMap(after.free_days), cut)
+          : [`${label}: ${cut(before[k])} → ${cut(after[k])}`]));
+  };
 
   // ---- shipping lines (SAS team) ----
   // A shipment's line must be on the list; it is stored with the list's spelling.
@@ -1371,6 +1463,34 @@ export function createApp(db: DatabaseSync, { webDist, filesDir = mkdtempSync(jo
     return id;
   };
 
+  // A change to a shipment or its documents, for RAI and the team. Like the history, saves
+  // by the same person fold into one notice while it waits to be emailed, so typing in the
+  // editor sends one email; undoing everything takes the notice away again.
+  // A history line as a notice reads it: a field filled in is "Field: value", one emptied
+  // "Field: value → removed", never the dash the history keeps for nothing.
+  const plainLine = (l: string) => l.replace(/^([^:]+): — → /, '$1: ').replace(/ → —$/, ' → removed');
+  interface ChangeState { before: View | null; lines: string[]; files: string[] }
+  const noteChange = (req: Request, itemId: number, o: { before?: View; after?: View; files?: string[] }) => {
+    const actor = req.actor || 'unknown';
+    const last = one<NotificationRow>(db, "SELECT * FROM notifications WHERE item_id = ? AND kind = 'change' ORDER BY id DESC LIMIT 1", itemId);
+    const open = last && last.state && last.actor === actor && mailWaiting(last) ? last : null;
+    const st: ChangeState = open ? JSON.parse(open.state!) : { before: null, lines: [], files: [] };
+    if (o.before && o.after) {
+      st.before ??= o.before;
+      st.lines = shipmentChanges(st.before, o.after, true);
+    }
+    if (o.files) st.files.push(...o.files);
+    const text = [...st.lines.map(plainLine), ...st.files].join('\n');
+    if (open && text) {
+      db.prepare('UPDATE notifications SET text = ?, state = ? WHERE id = ?').run(text, JSON.stringify(st), open.id);
+    } else if (open) {
+      db.prepare('DELETE FROM notification_reads WHERE notification_id = ?').run(open.id);
+      db.prepare('DELETE FROM notifications WHERE id = ?').run(open.id);
+    } else if (text) {
+      addNotice(req.projectId, itemId, 'change', text, null, { actor, state: JSON.stringify(st) });
+    }
+  };
+
   // Saves a change to a shipment. The log keeps each changed field, before and after; a
   // save that changes nothing logs nothing. The editor saves as people type, so saves by
   // the same person within 5 minutes of their last one fold into that entry: first value →
@@ -1400,6 +1520,7 @@ export function createApp(db: DatabaseSync, { webDist, filesDir = mkdtempSync(jo
       }
     }
     const after = viewOf(s.cols, s.log);
+    noteChange(req, it.id, { before: viewOf(it, prevLog), after });
     const last = one<ActivityRow>(db, 'SELECT * FROM activity WHERE item_id = ? ORDER BY id DESC LIMIT 1', it.id);
     const fold = last && last.action === 'Edited shipment' && last.actor === (req.actor || 'unknown') && last.before_state
       && Date.now() - Date.parse(last.created_at) < 5 * 60 * 1000;
@@ -1460,7 +1581,8 @@ export function createApp(db: DatabaseSync, { webDist, filesDir = mkdtempSync(jo
     if (!t) return fallback;
     const n = /^(\d{1,2})(?!\d)/.exec(t);
     if (n && Number(n[1]) >= 1 && Number(n[1]) <= STAGES.length) return STAGES[Number(n[1]) - 1];
-    const hit = STAGES.find((x) => x.toLowerCase() === t.toLowerCase());
+    const named = STAGE_RENAMES[t.toLowerCase()] ?? t;
+    const hit = STAGES.find((x) => x.toLowerCase() === named.toLowerCase());
     if (!hit) throw new HttpError(400, 'invalid', `No stage called “${t}”. Use its number, 1 to ${STAGES.length}.`);
     return hit;
   };
@@ -1615,7 +1737,9 @@ export function createApp(db: DatabaseSync, { webDist, filesDir = mkdtempSync(jo
       db.prepare('INSERT INTO files (item_id, name, type, size, stored, kind) VALUES (?, ?, ?, ?, ?, ?)').run(it.id, name, type, body.length, stored, kind);
       markItemUpdated(it.id);
       log(req, 'Attached file', `${name} (${DOC_LABELS[kind]})`, it.id);
+      noteChange(req, it.id, { files: [`Added to ${DOC_LABELS[kind]}: ${name}`] });
       stored = null;
+      flushNotices();
       notify(req.projectId);
       respond(req, res);
     } catch (e) {
@@ -1704,6 +1828,8 @@ export function createApp(db: DatabaseSync, { webDist, filesDir = mkdtempSync(jo
         db.prepare('UPDATE files SET kind = ? WHERE id = ?').run(kind, f.id);
         markItemUpdated(f.item_id);
         log(req, 'Moved file', `${f.name} to ${DOC_LABELS[kind]}`, f.item_id);
+        noteChange(req, f.item_id, { files: [`Moved to ${DOC_LABELS[kind]}: ${f.name}`] });
+        flushNotices();
         notify(req.projectId);
       }
       respond(req, res);
@@ -1719,6 +1845,8 @@ export function createApp(db: DatabaseSync, { webDist, filesDir = mkdtempSync(jo
       db.prepare('DELETE FROM files WHERE id = ?').run(f.id);
       markItemUpdated(f.item_id);
       log(req, 'Removed file', f.name, f.item_id);
+      noteChange(req, f.item_id, { files: [`Removed from ${DOC_LABELS[f.kind ?? 'shipping'] ?? 'documents'}: ${f.name}`] });
+      flushNotices();
       try { unlinkSync(join(filesDir, f.stored)); } catch { /* already gone */ }
       notify(req.projectId);
       respond(req, res);

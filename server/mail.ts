@@ -46,24 +46,39 @@ const day = (iso: string) => new Date(iso).toLocaleDateString('en-GB', { day: 'n
 // The words of one email, as plain text and simple HTML.
 type Message = Pick<Mail, 'subject' | 'text' | 'html'>;
 
-// Shipment updates for one person, gathered into one email: each line is a shipment and
-// what happened to it. `forTeam` changes the lead (alerts) and the closing line.
-export interface NoticeLine { title: string; site: string; text: string }
-export function noticesEmail(lines: NoticeLine[], url: string, forTeam: boolean): Message {
-  const one = lines.length === 1;
-  const subject = one ? `${lines[0].title}: ${lines[0].text.replace(/\.$/, '')}` : `${lines.length} shipment updates from SAS Logistics`;
-  const lead = forTeam ? (one ? 'A shipment needs your attention:' : 'These shipments need your attention:') : (one ? 'An update on your shipment:' : 'Updates on your shipments:');
+// Shipment updates for one person, gathered into one email, one section per shipment.
+// Each section opens with where the cargo is ("CONT-01 is currently in stage 7 document
+// submission port Dar-Es-Salaam."), then its shipping line, then what changed.
+// `forTeam` changes the opening line and the closing note.
+export interface NoticeShipment { title: string; site: string; where: string; lines: string[] }
+export function noticesEmail(shipments: NoticeShipment[], url: string, forTeam: boolean): Message {
+  const one = shipments.length === 1;
+  const subject = one ? `Shipment update: ${shipments[0].title}` : `Shipment updates: ${shipments.length} consignments`;
+  const lead = forTeam
+    ? `Here is the latest on ${one ? 'a shipment' : 'the shipments'} you are handling for RAI.`
+    : `Here is the latest on your ${one ? 'shipment' : 'shipments'} with SAS Logistics.`;
   const foot = forTeam ? 'You get these as a member of the SAS team. A colleague can turn them off for you under Team.'
-    : 'You get these from SAS Logistics. To stop them, ask SAS Logistics.';
-  const text = [lead, '', ...lines.map((l) => `• ${l.title} (${l.site}): ${l.text}`), '', `Open the tracker: ${url}`, '', foot].join('\n');
+    : 'You get these updates from SAS Logistics. To stop them, ask SAS Logistics.';
+  const text = [
+    'Hello,', '', lead, '',
+    ...shipments.flatMap((s) => [s.where, `Shipping line: ${s.site}`, ...s.lines.map((l) => `  • ${l}`), '']),
+    `View the full details on the tracker: ${url}`, '',
+    'Kind regards,', 'SAS Logistics', '', foot
+  ].join('\n');
+  const where = (s: NoticeShipment) => (s.where.startsWith(s.title)
+    ? `<strong style="font-family:Consolas,monospace">${esc(s.title)}</strong>${esc(s.where.slice(s.title.length))}`
+    : esc(s.where));
   const html = `<div style="font-family:Arial,Helvetica,sans-serif;font-size:15px;line-height:1.5;color:#1a1a1a;max-width:560px">
-<p>${esc(lead)}</p>
-<table style="border-collapse:collapse;width:100%;font-size:14px">${lines.map((l) => `
-<tr><td style="padding:8px 12px 8px 0;border-bottom:1px solid #e6e6e6;vertical-align:top;white-space:nowrap"><strong style="font-family:Consolas,monospace">${esc(l.title)}</strong><br><span style="color:#666;font-size:12px">${esc(l.site)}</span></td>
-<td style="padding:8px 0;border-bottom:1px solid #e6e6e6;vertical-align:top">${esc(l.text)}</td></tr>`).join('')}
-</table>
-<p style="margin-top:18px"><a href="${esc(url)}" style="display:inline-block;padding:10px 18px;background:#c8102e;color:#fff;text-decoration:none;border-radius:4px;font-weight:600">Open the tracker</a></p>
-<p style="font-size:13px;color:#555">${esc(foot)}</p>
+<p>Hello,</p>
+<p>${esc(lead)}</p>${shipments.map((s) => `
+<div style="border:1px solid #e6e6e6;border-left:3px solid #c8102e;border-radius:4px;padding:12px 16px;margin:14px 0">
+<p style="margin:0;font-size:15px">${where(s)}</p>
+<p style="margin:2px 0 0;color:#666;font-size:13px">Shipping line: ${esc(s.site)}</p>${s.lines.length ? `
+<ul style="margin:10px 0 0;padding-left:18px;font-size:14px">${s.lines.map((l) => `<li style="margin:2px 0">${esc(l)}</li>`).join('')}</ul>` : ''}
+</div>`).join('')}
+<p style="margin-top:18px"><a href="${esc(url)}" style="display:inline-block;padding:10px 18px;background:#c8102e;color:#fff;text-decoration:none;border-radius:4px;font-weight:600">View on the tracker</a></p>
+<p>Kind regards,<br>SAS Logistics</p>
+<p style="font-size:12px;color:#777;border-top:1px solid #e6e6e6;padding-top:10px">${esc(foot)}</p>
 </div>`;
   return { subject, text, html };
 }

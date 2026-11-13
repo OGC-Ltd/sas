@@ -1,6 +1,7 @@
 // Derivations shared by the RAI (client) and SAS (team) views. Both read the same snapshot.
 // A shipment is an item: site = shipping line, title = consignment number, info = status.
 import type { Charge, ChargeKind, DocKind, Item, Rate } from '../../shared/api';
+import { shownTotals, toShown } from './currency';
 import { darToday, fees } from '../../shared/fees';
 
 export const pad2 = (n: number) => String(n).padStart(2, '0');
@@ -106,8 +107,9 @@ export const costTotals = (items: Costed[], key: CostKey, today = darToday()) =>
 export const allCosts = (items: Costed[], today = darToday()) => addTotals(COSTS.flatMap(({ key }) => items.map((it) => costOf(it, key, today))));
 
 const NUM = new Intl.NumberFormat('en-US', { maximumFractionDigits: 2 });
-export const money = (amount: number, currency: string) => `${currency} ${NUM.format(amount)}`;
-export const moneyList = (totals: Totals) => (totals.length ? totals.map(([c, n]) => money(n, c)).join(' · ') : '');
+// Amounts are shown in the currency picked in the header (see currency.ts).
+export const money = (amount: number, currency: string) => { const [c, n] = toShown(amount, currency); return `${c} ${NUM.format(n)}`; };
+export const moneyList = (totals: Totals) => { const t = shownTotals(totals); return t.length ? t.map(([c, n]) => money(n, c)).join(' · ') : ''; };
 
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 // A moment (ISO string, or a Date) for display; nothing shows as blank.

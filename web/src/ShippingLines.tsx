@@ -6,7 +6,7 @@ import type { Action, ActionRequest } from './api';
 import type { LineInfo } from '../../shared/api';
 
 // The shipping line list: SAS adds lines, renames them (every shipment follows), and
-// removes a line once no shipment is on it. Opened from "By shipping line".
+// removes a line once no shipment is on it. Opened from "Shipping line".
 export function ShippingLines({ lines, act, onClose }: { lines: LineInfo[]; act: Action; onClose: () => void }) {
   const ref = useRef<HTMLDialogElement>(null);
   const [name, setName] = useState('');

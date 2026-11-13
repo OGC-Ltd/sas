@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { openDb, createClientLink, DAY } from './db.ts';
 import { createApp, STAGES } from './app.ts';
+import { fxRates, refreshFx, startFx, FX_EVERY_MS } from './fx.ts';
 import type { Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import type { DatabaseSync } from 'node:sqlite';
@@ -49,7 +50,7 @@ before(async () => {
   ins.run(pid, 1, 'Maersk', 'MSKU0000001', 'Loaded', STAGES[0], 8);
   ins.run(pid, 2, 'MSC', 'MSCU0000002', 'At sea', STAGES[3], 31);
   link = createClientLink(db, pid, { label: 'RAI' });
-  const app = createApp(db);
+  const app = createApp(db, { chargesHour: 0 });
   sendQueuedMail = app.locals.sendQueuedMail;
   server = app.listen(0);
   await new Promise((r) => server.once('listening', r));
@@ -956,7 +957,7 @@ test('notices: added, due within 3 days and finalised reach every client, live a
   // Saving again does not repeat the due notice; a new finish date in range does.
   const no = forShip[0].no;
   await team(`/p/items/${no}`, 'PATCH', { ...ship, info: 'Loaded' });
-  const count = async () => ((await cb('/p/notifications')).body as unknown as Notices).items.filter((n) => n.title === 'BELL0000001' && n.kind !== 'stage').length;
+  const count = async () => ((await cb('/p/notifications')).body as unknown as Notices).items.filter((n) => n.title === 'BELL0000001' && !['stage', 'change'].includes(n.kind)).length;
   assert.equal(await count(), 2);
   await team(`/p/items/${no}`, 'PATCH', { ...ship, finishDate: dayFromNow(1) });
   assert.equal(await count(), 3);
@@ -1017,7 +1018,7 @@ test('free days, demurrage and storage: stage days recorded, free days and rates
   assert.deepEqual([f.daysOver, f.demurrage, f.storage], [6, { amount: 360, currency: 'USD' }, { amount: 120000, currency: 'TZS' }]);
   // RAI sees the same numbers.
   assert.deepEqual(item((await c('/p')).body, it.no).stageLog, it.stageLog);
-  assert.match(it.history![0].detail, /Free days: Origin Loading & Port Handling 3 → Origin Loading & Port Handling 4/);
+  assert.match(it.history![0].detail, /Free days at Origin & Port Loading: 3 → 4/);
   assert.match(it.history![0].detail, /Cost of Demurrage Per Day: USD 50 a day → USD 60 a day/);
 
   // What is checked: whole free days, no start after today, a known currency.
@@ -1098,10 +1099,10 @@ test('spreadsheet upload: every row checked first, then the good rows saved toge
   // Uploading the same amounts again changes nothing; a new amount replaces the old one.
   r = await a('/p/items/import', 'POST', { rows: [{ row: 2, title: 'XLS0000001', taxes: '24400', lineCharge: '400' }] });
   assert.deepEqual((r.body as unknown as ImportResult).rows[0].changes,
-    ['Charges: Taxes and duties USD 24,400, Shipping line charge (line) USD 385 → Taxes and duties USD 24,400, Shipping line charge (line) USD 400']);
+    ['Shipping line charge (line): USD 385 → USD 400']);
 });
 
-test('update emails: clients hear how shipments move, the team about free days; one email each; each can turn them off', async () => {
+test('update emails: clients hear how shipments move, both hear every change and the charges; one email each; each can turn them off', async () => {
   const mail = fakeMail();
   try {
     const a = await signIn(ADMIN);
@@ -1125,14 +1126,49 @@ test('update emails: clients hear how shipments move, the team about free days; 
     const to = (email: string) => mail.sent.filter((m) => m.to[0].email === email);
     assert.equal(to('ops@rai.example.test').length, 1);
     const client = to('ops@rai.example.test')[0];
-    assert.match(client.text, /MAIL0000001 \(Maersk\): New shipment on Maersk\. MAIL0000001 is currently in stage 1 origin loading & port handling\./);
-    assert.match(client.text, /MAIL0000001 \(Maersk\): MAIL0000001 is currently in stage 2 export customs clearance port Dar-Es-Salaam\./);
-    assert.doesNotMatch(client.text, /Free days/);
+    // One section per shipment: where the cargo is now, its line, then what happened, oldest first.
+    assert.equal(client.subject, 'Shipment update: MAIL0000001');
+    assert.match(client.text, /^Hello,\n\nHere is the latest on your shipment with SAS Logistics\.\n\nMAIL0000001 is currently in stage 2 export customs clearance port Dar-Es-Salaam\.\nShipping line: Maersk\n  • New shipment on Maersk\.\n/);
+    assert.equal(client.text.match(/is currently in stage/g)!.length, 1);
+    assert.match(client.text, /Kind regards,\nSAS Logistics/);
+    // Every other change, free days running out and the day's charges reach RAI and the team alike.
+    assert.match(client.text, /  • Free days at Export Customs Clearance: 1\n/);
+    assert.doesNotMatch(client.text, /—/);
+    assert.match(client.text, /  • Free days at Export Customs Clearance ran out on .*\. Demurrage and storage now add up each day\./);
+    assert.match(client.text, /  • 4 days over the free days at Export Customs Clearance\. No daily rate is set for demurrage or storage\./);
     assert.equal(to('quiet@rai.example.test').length, 0);
     const team = to('ops@sas.example.test');
     assert.equal(team.length, 1);
-    assert.match(team[0].text, /MAIL0000001 \(Maersk\): Free days at Export Customs Clearance ran out/);
-    assert.doesNotMatch(team[0].text, /is currently in stage/);
+    assert.match(team[0].text, /  • Free days at Export Customs Clearance ran out/);
+    assert.match(team[0].text, /4 days over the free days/);
+    // Stage moves and new shipments are RAI's; the team's section has only the changes and charges.
+    assert.doesNotMatch(team[0].text, /New shipment/);
+
+    // A rate typed in: the change says so, and tomorrow's charges carry the amounts. Charges are once a day.
+    mail.sent.length = 0;
+    await a(`/p/items/${no}`, 'PATCH', { ...ship, stage: STAGES[1], location: 'port Dar-Es-Salaam', demurrageRate: { amount: 90, currency: 'USD' }, info: 'At the port' });
+    await sendQueuedMail();
+    assert.match(to('ops@rai.example.test')[0].text, /  • Status: At the port\n  • Cost of Demurrage Per Day: USD 90 a day/);
+    assert.equal(get(db, "SELECT COUNT(*) AS n FROM notifications WHERE item_id = ? AND kind = 'charges'", item.id).n, 1);
+    db.prepare("UPDATE notifications SET dedupe = 'charges:old' WHERE item_id = ? AND kind = 'charges'").run(item.id);
+    await a(`/p/items/${no}`, 'PATCH', { ...ship, stage: STAGES[1], location: 'port Dar-Es-Salaam', demurrageRate: { amount: 90, currency: 'USD' }, info: 'At the port' });
+    const charges = get(db, "SELECT text FROM notifications WHERE item_id = ? AND kind = 'charges' ORDER BY id DESC LIMIT 1", item.id);
+    assert.equal(charges.text, '4 days over the free days at Export Customs Clearance. Demurrage USD 360 and storage (no rate set) so far.');
+
+    // A document added reaches RAI too; the team member who added it is not told of their own change.
+    await sendQueuedMail();
+    mail.sent.length = 0;
+    const login = await fetch(`${url}/api/auth/login`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ code: '731003' }) });
+    const cookie = login.headers.get('set-cookie')!.split(';')[0];
+    const up = await fetch(`${url}/api/p/items/${no}/files`, {
+      method: 'POST',
+      headers: { cookie, 'content-type': 'application/octet-stream', 'x-file-name': 'BL 9.pdf', 'x-file-type': 'application/pdf', 'x-file-kind': 'bl' },
+      body: Buffer.from('%PDF-1.4 bl')
+    });
+    assert.equal(up.status, 200);
+    await sendQueuedMail();
+    assert.match(to('ops@rai.example.test')[0].text, /  • Added to Bill of Lading: BL 9\.pdf/);
+    assert.equal(to('ops@sas.example.test').length, 0);
 
     // Once that email has gone, a new place for the cargo is an update of its own.
     mail.sent.length = 0;
@@ -1154,5 +1190,35 @@ test('update emails: clients hear how shipments move, the team about free days; 
     mail.restore();
     db.prepare("DELETE FROM client_people WHERE email LIKE '%@rai.example.test'").run();
     db.prepare("DELETE FROM team_members WHERE email = 'ops@sas.example.test'").run();
+  }
+});
+
+test('exchange rates: USD, KES and TZS fetched once, kept, refreshed after two days; a failure keeps the last ones', async () => {
+  const local = openDb(':memory:');
+  try {
+    const asked: string[] = [];
+    let answer: unknown = { result: 'success', time_last_update_unix: 1763000000, conversion_rates: { USD: 1, KES: 129.2, TZS: 2450.5, EUR: 0.86 } };
+    const fake = (async (u: string | URL | Request) => { asked.push(String(u)); return new Response(JSON.stringify(answer)); }) as typeof fetch;
+    assert.equal(await refreshFx(local, '', fake), false);
+    assert.equal(asked.length, 0);
+    assert.equal(await refreshFx(local, 'k-123', fake), true);
+    assert.equal(asked[0], 'https://v6.exchangerate-api.com/v6/k-123/latest/USD');
+    const fx = fxRates(local)!;
+    assert.deepEqual(fx.rates, { USD: 1, KES: 129.2, TZS: 2450.5 });
+    assert.equal(fx.sourceUpdatedAt, new Date(1763000000 * 1000).toISOString());
+
+    // The app fetches nothing while the rates are under two days old; once older, it fetches again.
+    startFx(local, 'k-123', fake);
+    await new Promise((r) => setTimeout(r, 10));
+    assert.equal(asked.length, 1);
+    local.prepare('UPDATE fx_rates SET fetched_at = ?').run(new Date(Date.now() - FX_EVERY_MS - 1000).toISOString());
+    answer = { result: 'error', 'error-type': 'invalid-key' };
+    startFx(local, 'k-123', fake);
+    await new Promise((r) => setTimeout(r, 10));
+    assert.equal(asked.length, 2);
+    // Refused: the last rates stay.
+    assert.deepEqual(fxRates(local)!.rates, { USD: 1, KES: 129.2, TZS: 2450.5 });
+  } finally {
+    local.close();
   }
 });

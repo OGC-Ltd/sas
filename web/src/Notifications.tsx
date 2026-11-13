@@ -15,14 +15,24 @@ import { Icon } from './icons';
 import { when } from './model';
 import type { Notice, NoticeKind } from '../../shared/api';
 
-// Anything can open a shipment by its number; the page showing shipments listens.
+// Anything can open a shipment by its number; the page showing shipments listens. A notice
+// also passes its time, so the page can mark the change in the history it came from.
 const OPEN_SHIPMENT = 'sas:open-shipment';
-export const openShipment = (no: number) => window.dispatchEvent(new CustomEvent(OPEN_SHIPMENT, { detail: no }));
-export function useOpenShipment(open: (no: number) => void) {
+type OpenTarget = { no: number; at?: string; kind?: NoticeKind; text?: string };
+export const openShipment = (no: number, at?: string, kind?: NoticeKind, text?: string) => window.dispatchEvent(new CustomEvent<OpenTarget>(OPEN_SHIPMENT, { detail: { no, at, kind, text } }));
+// A page that answers a notice with a pop-up over the feed (the client's update letter)
+// keeps the feed open behind it, so the next notice is one click away.
+let keepFeed = 0;
+export function useOpenShipment(open: (no: number, at?: string, kind?: NoticeKind, text?: string) => void, opts: { keepFeed?: boolean } = {}) {
   const latest = useRef(open);
   latest.current = open;
   useEffect(() => {
-    const go = (e: Event) => latest.current((e as CustomEvent<number>).detail);
+    if (!opts.keepFeed) return undefined;
+    keepFeed++;
+    return () => { keepFeed--; };
+  }, [opts.keepFeed]);
+  useEffect(() => {
+    const go = (e: Event) => { const d = (e as CustomEvent<OpenTarget>).detail; latest.current(d.no, d.at, d.kind, d.text); };
     window.addEventListener(OPEN_SHIPMENT, go);
     return () => window.removeEventListener(OPEN_SHIPMENT, go);
   }, []);
@@ -33,7 +43,9 @@ const KIND: Record<NoticeKind, { icon: () => JSX.Element; label: string }> = {
   due_soon: { icon: () => Icon.clock(16), label: 'Due soon' },
   finalized: { icon: () => Icon.flag(16), label: 'Finalised' },
   stage: { icon: () => Icon.chevronRight(16), label: 'New stage' },
-  free_days: { icon: () => Icon.clock(16), label: 'Free days' }
+  free_days: { icon: () => Icon.clock(16), label: 'Free days' },
+  change: { icon: () => Icon.swap(16), label: 'Updated' },
+  charges: { icon: () => Icon.clock(16), label: 'Demurrage and storage' }
 };
 // Rows of a first opening that fade in one after another; the rest arrive at once.
 const STAGGER_MAX = 8;
@@ -119,6 +131,8 @@ function NoticeFeed({ open, top, anchor, onClose }: FeedProps) {
     const key = (e: KeyboardEvent) => { if (e.key === 'Escape' && !document.querySelector('dialog[open]')) onClose(true); };
     const away = (e: PointerEvent) => {
       const t = e.target as Node;
+      // A press inside a dialog over the feed (the update letter) is not a press outside it.
+      if ((t as Element).closest?.('dialog[open]')) return;
       if (!panel.current?.contains(t) && !anchor.current?.contains(t)) onClose(false);
     };
     window.addEventListener('keydown', key);
@@ -157,8 +171,8 @@ function NoticeFeed({ open, top, anchor, onClose }: FeedProps) {
 
   const activate = (n: Notice) => {
     if (!n.read) read.mutate(n.id);
-    onClose(false);
-    openShipment(n.no);
+    if (!keepFeed) onClose(false);
+    openShipment(n.no, n.at, n.kind, n.text);
   };
   const now = Date.now();
   const sub = unread > 0 ? `${unread} new` : items.length ? 'All caught up' : 'Shipment updates as they happen';

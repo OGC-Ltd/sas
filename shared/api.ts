@@ -193,12 +193,22 @@ export interface DeletedItem {
 }
 
 // Everything one viewer may see. The optional fields are the team's alone.
+export interface Fx {
+  base: string;
+  rates: Record<string, number>;
+  // When the tracker fetched them, and when the rate service last updated them.
+  fetchedAt: string;
+  sourceUpdatedAt: string | null;
+}
+
 export interface Snapshot {
   role: Role;
   project: { title: string; updateLabel: string; sourceNote: string };
   sites: string[];
   stages: string[];
   currencies: string[];
+  // Exchange rates against USD (1 USD = rates[code]), fetched every two days; null until the first fetch.
+  fx: Fx | null;
   items: Item[];
   chat: Chat;
   mail?: boolean;
@@ -246,7 +256,7 @@ export interface Session {
 }
 
 // A notice for the bell. The same for the team and every client: everyone sees every shipment.
-export type NoticeKind = 'created' | 'due_soon' | 'finalized' | 'stage' | 'free_days';
+export type NoticeKind = 'created' | 'due_soon' | 'finalized' | 'stage' | 'free_days' | 'change' | 'charges';
 export interface Notice {
   id: number;
   kind: NoticeKind;

@@ -1,27 +1,33 @@
 import { useEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
+import { useCurrency } from './currency';
 import { useAction, useUpload, useSession, MAX_FILE } from './api';
-import type { ChangeEvent, ChangeEventHandler, FormEvent, MouseEvent } from 'react';
+import type { ChangeEvent, ChangeEventHandler, FormEvent, MouseEvent, ReactNode } from 'react';
 import type { Action, UploadFailure, UploadProgress } from './api';
 import type { ChargeKind, DeletedItem, DocKind, FileInfo, Item, Snapshot } from '../../shared/api';
 import type { PhaseKey } from './model';
 import type { Toast } from './ui';
-import { ActivityList, whoLabel } from './Activity';
+import { DetachableHistory, HistoryDock, useHistoryOut, usePanelOut, whoLabel } from './Activity';
+import type { HistoryMark } from './Activity';
 import { ClientLinks } from './ClientLinks';
 import { Team } from './Team';
 import { ShippingLines } from './ShippingLines';
 import { ChatDock } from './Chat';
 import { useOpenShipment } from './Notifications';
 import { plural, lineStats, dateLong, dateTimeLong, PHASES, phaseOf, isOverdue, moneyList, money, chargeTotals, stepLabel, CHARGE_KINDS, DOC_KINDS, docKindOf } from './model';
-import { Header, Footer, Overview, FileList, FilePicker, FileViewer, PendingFiles, fileSize, SiteFilterPill, ShipmentRow, Icon, useSiteFilter, useCollapsed, GroupHead, FoldAll, useToast, PhaseTag, StageTimeline, Empty, useStageFilter, useCostFilter } from './ui';
+import { Header, Footer, Overview, FileList, FilePicker, FileViewer, PendingFiles, fileSize, SiteFilterPill, ShipmentRow, Icon, useSiteFilter, useCollapsed, GroupHead, FoldAll, useToast, PhaseTag, StageTimeline, Empty, useStageFilter, useCostFilter, useShipmentSearch, ShipmentSearch } from './ui';
 import { ImportSheet } from './ImportSheet';
 import { darToday, fees } from '../../shared/fees';
 import { whereNow } from '../../shared/where';
+
+const HISTORY_EMPTY = 'No changes recorded yet. Changes are recorded from now on, with who made them.';
 
 // The SAS team's view: every shipment, grouped by shipping line, editable in place.
 // A phase tab: every shipment, one phase, or the overdue ones.
 type Tab = 'all' | PhaseKey | 'overdue';
 
 export default function Admin({ data }: { data: Snapshot }) {
+  useCurrency(data.fx);
   const [toastNode, toast] = useToast();
   const [now, setNow] = useState(Date.now());
   const [tab, setTab] = useState<Tab>('all');
@@ -49,18 +55,70 @@ export default function Admin({ data }: { data: Snapshot }) {
   const items = data.items;
   const inTab = (i: Item) => tab === 'all' || (tab === 'overdue' ? isOverdue(stages, i) : phaseOf(stages, i).key === tab);
   const tabs: [Tab, string][] = [['all', 'All shipments'], ...PHASES.map((p): [Tab, string] => [p.key, p.label]), ['overdue', 'Overdue']];
-  const visible = (i: Item) => stageF.match(i) && costF.match(i) && inTab(i) && filter.match(i.site);
+  const search = useShipmentSearch(stages);
+  const inView = (i: Item) => stageF.match(i) && costF.match(i) && inTab(i) && filter.match(i.site);
+  const visible = (i: Item) => search.match(i) && inView(i);
+  // Search matches the tab, stage, cost or line filter hides, offered with one click.
+  const elsewhere = search.active ? items.filter((i) => search.match(i) && !inView(i)).length : 0;
+  const showAllMatches = () => { setTab('all'); stageF.clear(); costF.clear(); filter.clear(); };
   const groups = lineStats(items, data.sites)
     .map((g) => ({ ...g, shown: g.items.filter(visible) }))
     .filter((g) => g.shown.length > 0);
   const item = items.find((i) => i.no === sel) || items[0];
-  const pick = (no: number) => { setSel(no); setPanel(true); };
-  // A notice opens its shipment in the editor.
-  useOpenShipment(pick);
+  // Picked from the list or a notice: the editor opens it and the stage strip shows only it.
+  const [picked, setPicked] = useState(false);
+  const [histOut, setHistOut] = useHistoryOut();
+  const [freeOut] = usePanelOut('free');
+  // Where the editor puts its free days when they are popped out (an element in the left column).
+  const [freeDock, setFreeDock] = useState<HTMLElement | null>(null);
+  const docked = !!item && (histOut || freeOut);
+  const me = useSession().data?.email || null;
+  const pick = (no: number) => { setSel(no); setPanel(true); setPicked(true); };
+  // A notice opened from the bell: the time of the change it is about, so its history entry
+  // is marked. seq tells two openings of the same notice apart.
+  const [mark, setMark] = useState<(HistoryMark & { no: number }) | null>(null);
+  const pickRow = (no: number) => { pick(no); setMark(null); };
+  // A notice takes you to its shipment: whatever hides it in the table (a tab, a stage, a
+  // cost, a line) is cleared, every other shipping line folds so its group stands alone,
+  // the history pops out beside the table, the editor opens it, and the row is brought
+  // into view and flashed once the table has redrawn.
+  useOpenShipment((no, at, kind) => {
+    const it = items.find((i) => i.no === no);
+    if (it) {
+      if (!visible(it)) {
+        setTab('all');
+        stageF.clear();
+        costF.clear();
+        if (!filter.match(it.site)) filter.clear();
+        if (!search.match(it)) search.clear();
+      }
+      collapsed.collapse(data.sites.filter((s) => s !== it.site));
+      collapsed.expand([it.site]);
+    }
+    setHistOut(true);
+    pick(no);
+    setMark({ no, at, kind, seq: Date.now() });
+  });
+  useEffect(() => {
+    if (!mark) return undefined;
+    const t = setTimeout(() => {
+      const row = document.querySelector<HTMLElement>(`.list .row[data-no="${mark.no}"]`);
+      if (!row) return;
+      const still = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+      row.scrollIntoView({ block: 'center', behavior: still ? 'auto' : 'smooth' });
+      row.focus({ preventScroll: true });
+      if (!still) {
+        const ring = getComputedStyle(row).getPropertyValue('--accent').trim() || 'currentColor';
+        row.animate([{ boxShadow: `inset 0 0 0 2px ${ring}` }, { boxShadow: 'inset 0 0 0 2px transparent' }], { duration: 1600, delay: 250, easing: 'ease-out' });
+      }
+    }, 80);
+    return () => clearTimeout(t);
+  }, [mark?.seq]); // eslint-disable-line react-hooks/exhaustive-deps
   const removeItem = (removed: Item) => act.mutate({ path: `/items/${removed.no}`, method: 'DELETE' }, {
     onSuccess: () => {
       setSel(items.find((i) => i.no !== removed.no)?.no);
       setPanel(false);
+      setPicked(false);
       toast(`${removed.title} deleted`);
     }
   });
@@ -70,7 +128,7 @@ export default function Admin({ data }: { data: Snapshot }) {
 
   return (
     <div className="page">
-      <Header role="SAS team" crumb={`Today · ${dateLong(new Date())}`} />
+      <Header role="SAS team" crumb={`Today · ${dateLong(new Date())}`} fx={data.fx} />
       <main className="wrap">
         <section className="hero hero-decide">
           <div className="decide-head">
@@ -92,7 +150,8 @@ export default function Admin({ data }: { data: Snapshot }) {
         {teamOpen && <Team team={data.team || []} activity={data.activity || []} canSend={!!data.mail} act={act} onClose={() => setTeamOpen(false)} />}
         {share && <ClientLinks links={data.links || []} mail={!!data.mail} act={act} onClose={() => setShare(false)} />}
 
-        <Overview items={items} stages={stages} sites={data.sites} filter={filter} stageFilter={stageF} costFilter={costF} onManageLines={() => setManaging(true)} />
+        <Overview items={items} stages={stages} sites={data.sites} filter={filter} stageFilter={stageF} costFilter={costF} onManageLines={() => setManaging(true)}
+          picked={picked ? item : null} onUnpick={() => setPicked(false)} />
         {importing && <ImportSheet stages={stages} act={act} toast={toast} onClose={() => setImporting(false)} />}
 
         {data.deletedItems?.some((it) => Date.parse(it.undoUntil) > now) && (
@@ -131,11 +190,20 @@ export default function Admin({ data }: { data: Snapshot }) {
           </div>
         </div>
 
-        <div className="split">
+        <ShipmentSearch search={search} shown={groups.reduce((n, g) => n + g.shown.length, 0)} elsewhere={elsewhere} onShowAll={showAllMatches} />
+
+        <div className={docked ? 'split has-dock' : 'split'}>
+          {docked && (
+            <div className={`side-dock${histOut && freeOut ? ' has-two' : ''}`}>
+              {freeOut && <div className="free-dock-slot" ref={setFreeDock} />}
+              {histOut && <HistoryDock title={item.title} entries={item.history || []} me={me} empty={HISTORY_EMPTY} mark={mark?.no === item.no ? mark : null} />}
+            </div>
+          )}
           <section aria-label="Shipments" className="list">
             <div className="head" aria-hidden="true"><span>Consignment</span><span className="h-work">Stage</span><span>Phase · dates</span></div>
             {groups.map((g) => {
-              const open = collapsed.isOpen(g.site);
+              // While searching, every line with a match is open.
+              const open = search.active || collapsed.isOpen(g.site);
               const id = `grp-${g.site.replace(/\W+/g, '-')}`;
               return (
                 <div key={g.site}>
@@ -144,20 +212,21 @@ export default function Admin({ data }: { data: Snapshot }) {
                     <span className="num ink2 small">Due {moneyList(g.charges)}</span>
                   </GroupHead>
                   <div id={id} hidden={!open}>
-                    {g.shown.map((it) => <ShipmentRow key={it.no} it={it} stages={stages} current={it.no === item?.no} onPick={pick} />)}
+                    {g.shown.map((it) => <ShipmentRow key={it.no} it={it} stages={stages} current={it.no === item?.no} onPick={pickRow} hit={search.active ? search.hit(it) : null} />)}
                   </div>
                 </div>
               );
             })}
             {groups.length === 0 && (
-              <Empty title={items.length ? 'No shipments in this view' : 'No shipments yet'}>
-                {items.length ? (costF.label ? `No shipment here has ${costF.label.toLowerCase()}. Pick the tile again to show them all.` : 'Try another phase or shipping line.') : 'Add the first one with New shipment, or Upload Excel.'}
+              <Empty title={!items.length ? 'No shipments yet' : search.active ? `Nothing matches "${search.q.trim()}"` : 'No shipments in this view'}>
+                {items.length && search.active ? (elsewhere ? 'It matches shipments outside this view. Use the link above the table to show them.' : 'Try part of the number, a container, a truck plate or a place.') : items.length ? (costF.label ? `No shipment here has ${costF.label.toLowerCase()}. Pick the tile again to show them all.` : 'Try another phase or shipping line.') : 'Add the first one with New shipment, or Upload Excel.'}
               </Empty>
             )}
           </section>
 
           {/* Re-keyed on updatedAt so a save from another SAS page resets the form to what is now true. */}
-          {item && <Editor key={item.no} item={item} data={data} act={act} toast={toast} open={panel} onDelete={removeItem} onClose={() => setPanel(false)} />}
+          {item && <Editor key={item.no} item={item} data={data} act={act} toast={toast} open={panel} onDelete={removeItem} onClose={() => setPanel(false)}
+            mark={mark?.no === item.no ? mark : null} freeDock={freeOut ? freeDock : null} />}
         </div>
       </main>
       <Footer />
@@ -250,7 +319,7 @@ const toBody = ({ demurrageAmount, demurrageCurrency, storageAmount, storageCurr
 function problems(f: ShipmentForm) {
   const out: Problems = {};
   if (!f.title.trim()) out.title = 'Enter the consignment number.';
-  if (!f.site.trim()) out.site = 'Pick the shipping line. Add it under By shipping line if it is missing.';
+  if (!f.site.trim()) out.site = 'Pick the shipping line. Add it under Shipping line if it is missing.';
   if (f.startDate && f.finishDate && f.finishDate < f.startDate) out.finishDate = 'The finish date is before the start date.';
   for (const { kind } of CHARGE_KINDS) {
     const bad = f.charges.find((c) => c.kind === kind && (c.name.trim() || String(c.amount).trim())
@@ -293,9 +362,13 @@ interface ShipmentFieldsProps {
   // Prefix for field ids, so two forms can be on one page.
   idp: string;
   reached?: number;
+  // The editor's free days can pop out to the left column; the New shipment sheet's cannot.
+  canPop?: boolean;
+  freeDock?: HTMLElement | null;
+  title?: string;
 }
 
-function ShipmentFields({ f, set, data, tried, idp, reached = -1 }: ShipmentFieldsProps) {
+function ShipmentFields({ f, set, data, tried, idp, reached = -1, canPop = false, freeDock = null, title = '' }: ShipmentFieldsProps) {
   const [confirmReset, setConfirmReset] = useState(false);
   const err: Problems = tried ? problems(f) : {};
   const field = (k: TextField) => (e: ChangeEvent<HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement>) => set({ ...f, [k]: e.target.value });
@@ -334,8 +407,13 @@ function ShipmentFields({ f, set, data, tried, idp, reached = -1 }: ShipmentFiel
           ))}
         </div>
         <select id={`${idp}-stage`} className="field" value={f.stage} onChange={(e) => set(withStage(f, e.target.value, data.stages))}>
-          {data.stages.map((s, i) => (
-            <option key={s} value={s} disabled={i > reached + 1}>{i + 1}. {s}{i > reached + 1 ? ' · locked' : ''}</option>
+          {PHASES.map((p) => (
+            <optgroup key={p.key} label={p.label}>
+              {data.stages.slice(p.from, p.to + 1).map((s, k) => {
+                const i = p.from + k;
+                return <option key={s} value={s} disabled={i > reached + 1}>{i + 1}. {s}{i > reached + 1 ? ' · locked' : ''}</option>;
+              })}
+            </optgroup>
           ))}
         </select>
       </div>
@@ -373,7 +451,7 @@ function ShipmentFields({ f, set, data, tried, idp, reached = -1 }: ShipmentFiel
         {err.eta && <p role="alert" className="field-err">{err.eta}</p>}
       </div>
 
-      <FreeDays f={f} set={set} data={data} idp={idp} err={err} />
+      <FreeDays f={f} set={set} data={data} idp={idp} err={err} canPop={canPop} dock={freeDock} title={title} />
 
       {atExit && (
         <fieldset className="exit-edit">
@@ -428,7 +506,52 @@ function ShipmentFields({ f, set, data, tried, idp, reached = -1 }: ShipmentFiel
 
 // Free days at each stage reached and the two daily rates; demurrage and storage are
 // worked out from them as they are typed.
-function FreeDays({ f, set, data, idp, err }: { f: ShipmentForm; set: (f: ShipmentForm) => void; data: Snapshot; idp: string; err: Problems }) {
+interface FreeDaysProps {
+  f: ShipmentForm;
+  set: (f: ShipmentForm) => void;
+  data: Snapshot;
+  idp: string;
+  err: Problems;
+  canPop?: boolean;
+  dock?: HTMLElement | null;
+  title?: string;
+}
+
+// The free days block where it belongs: in the form, or, popped out, in its own panel in the
+// left column with a note left in the form. It is the same form either way, so edits there
+// save with the rest of the shipment.
+function FreeDays(props: FreeDaysProps) {
+  const [out, setOut] = usePanelOut('free');
+  const { canPop, dock, title } = props;
+  if (!canPop) return <FreeDaysBody {...props} />;
+  const toggle = (
+    <button type="button" className="gate-link hist-toggle" onClick={() => setOut(!out)}
+      title={out ? 'Put the free days back in the editor' : 'Show the free days beside the consignments table'}>
+      {out ? 'Put back' : <>{Icon.external(13)} Pop out</>}
+    </button>
+  );
+  if (!out) return <FreeDaysBody {...props} tool={toggle} />;
+  return (
+    <>
+      <div className="free-edit free-away">
+        <span className="label">Free days, demurrage and storage</span>
+        <p className="small muted act-empty">Open beside the consignments table. {toggle}</p>
+      </div>
+      {dock && createPortal(
+        <aside className="free-dock" aria-label={`Free days, demurrage and storage of ${title}`}>
+          <div className="hw-bar">
+            <span className="hw-title"><b>Free days</b> <span className="hw-item">{title}</span></span>
+            <button type="button" className="icon-btn" onClick={() => setOut(false)} aria-label="Put the free days back in the editor" title="Put back in the editor">{Icon.close(16)}</button>
+          </div>
+          <div className="hw-body"><FreeDaysBody {...props} idp={`${props.idp}-dock`} bare /></div>
+        </aside>,
+        dock
+      )}
+    </>
+  );
+}
+
+function FreeDaysBody({ f, set, data, idp, err, tool, bare }: FreeDaysProps & { tool?: ReactNode; bare?: boolean }) {
   const body = toBody(f);
   const now = darToday();
   const calc = fees({ stageLog: body.stageLog, demurrageRate: body.demurrageRate, storageRate: body.storageRate }, now);
@@ -436,30 +559,64 @@ function FreeDays({ f, set, data, idp, err }: { f: ShipmentForm; set: (f: Shipme
     set({ ...f, stageLog: f.stageLog.map((x, j) => (j === i ? { ...x, [k]: e.target.value } : x)) });
   const field = (k: 'demurrageAmount' | 'demurrageCurrency' | 'storageAmount' | 'storageCurrency') =>
     (e: ChangeEvent<HTMLInputElement | HTMLSelectElement>) => set({ ...f, [k]: e.target.value });
+  // Phases opened or folded by hand; the rest follow where the shipment is.
+  const [folds, setFolds] = useState<Partial<Record<PhaseKey, boolean>>>({});
   return (
     <fieldset className="free-edit">
-      <legend className="label">Free days, demurrage and storage</legend>
-      <ol className="free-rows" aria-label="Stages reached">
-        {f.stageLog.map((e, i) => {
-          const c = calc.clocks[i];
-          const n = data.stages.indexOf(e.stage) + 1;
-          const here = i === f.stageLog.length - 1;
+      {bare
+        ? <legend className="sr-only">Free days, demurrage and storage</legend>
+        : <legend className="label free-legend">Free days, demurrage and storage{tool}</legend>}
+      {/* The stages reached, folded by phase: the phase the shipment is in stays open, earlier
+          ones fold to a line with how their free days went. A phase with a problem opens. */}
+      <div className="free-phases">
+        {PHASES.map((p) => {
+          const rows = f.stageLog.map((e, i) => ({ e, i, n: data.stages.indexOf(e.stage) }))
+            .filter(({ n }) => n >= p.from && n <= p.to);
+          if (!rows.length) return null;
+          const current = rows.some(({ i }) => i === f.stageLog.length - 1);
+          const problem = rows.some(({ e }) => (e.freeDays.trim() !== '' && !/^\d{1,3}$/.test(e.freeDays.trim())) || (e.enteredOn && e.enteredOn > now));
+          const over = rows.reduce((t, { i }) => t + (calc.clocks[i]?.daysOver || 0), 0);
+          const unset = rows.filter(({ i }) => calc.clocks[i]?.daysUsed == null).length;
+          const isOpen = problem || (folds[p.key] ?? current);
+          const first = rows[0].n + 1, last = rows[rows.length - 1].n + 1;
           return (
-            <li key={e.stage} className={`free-row${here ? ' is-now' : ''}`}>
-              <span className="free-stage"><span className="num">{n}.</span> {e.stage}{here && <span className="free-here">Now</span>}</span>
-              <span className={`num free-used${c?.daysOver ? ' is-over' : ''}`}>
-                {c?.daysUsed == null ? 'No start day' : c.freeDays === null ? plural(c.daysUsed, 'day') : c.daysOver ? `${plural(c.daysOver, 'day')} over` : `Day ${c.daysUsed} of ${c.freeDays}`}
-              </span>
-              <label className="free-cap">Began
-                <input type="date" className="field" value={e.enteredOn} max={now} onChange={setStage(i, 'enteredOn')} />
-              </label>
-              <label className="free-cap">Free days
-                <input className="field num" inputMode="numeric" placeholder="None" value={e.freeDays} onChange={setStage(i, 'freeDays')} />
-              </label>
-            </li>
+            <details key={p.key} className={`free-phase${current ? ' is-current' : ''}`} open={isOpen}
+              onToggle={(ev) => { const o = (ev.currentTarget as HTMLDetailsElement).open; if (o !== isOpen) setFolds({ ...folds, [p.key]: o }); }}>
+              <summary>
+                <span className="free-phase-chev" aria-hidden="true">{Icon.chevronDown(14)}</span>
+                <span className="dot" aria-hidden="true" style={{ background: p.color }} />
+                <span className="free-phase-name">{p.label}</span>
+                <span className="free-phase-range num">{first === last ? `Stage ${first}` : `Stages ${first}–${last}`}</span>
+                <span className={`free-phase-state num${over ? ' is-over' : ''}`}>
+                  {current ? <span className="free-here">Now</span>
+                    : over ? `${plural(over, 'day')} over`
+                    : unset === rows.length ? 'No start days' : 'Within free days'}
+                </span>
+              </summary>
+              <ol className="free-rows" aria-label={`${p.label}: stages reached`}>
+                {rows.map(({ e, i, n }) => {
+                  const c = calc.clocks[i];
+                  const here = i === f.stageLog.length - 1;
+                  return (
+                    <li key={e.stage} className={`free-row${here ? ' is-now' : ''}`}>
+                      <span className="free-stage"><span className="num">{n + 1}.</span> {e.stage}{here && <span className="free-here">Now</span>}</span>
+                      <span className={`num free-used${c?.daysOver ? ' is-over' : ''}`}>
+                        {c?.daysUsed == null ? 'No start day' : c.freeDays === null ? plural(c.daysUsed, 'day') : c.daysOver ? `${plural(c.daysOver, 'day')} over` : `Day ${c.daysUsed} of ${c.freeDays}`}
+                      </span>
+                      <label className="free-cap">Began
+                        <input type="date" className="field" value={e.enteredOn} max={now} onChange={setStage(i, 'enteredOn')} />
+                      </label>
+                      <label className="free-cap">Free days
+                        <input className="field num" inputMode="numeric" placeholder="None" value={e.freeDays} onChange={setStage(i, 'freeDays')} />
+                      </label>
+                    </li>
+                  );
+                })}
+              </ol>
+            </details>
           );
         })}
-      </ol>
+      </div>
       {err.free && <p role="alert" className="field-err">{err.free}</p>}
       <div className="rate-grid">
         {([['demurrage', 'Cost of Demurrage Per Day', f.demurrageAmount, f.demurrageCurrency], ['storage', 'Cost of Storage Per Day', f.storageAmount, f.storageCurrency]] as const).map(([k, label, amount, cur]) => (
@@ -493,9 +650,13 @@ interface EditorProps {
   open: boolean;
   onDelete: (item: Item) => void;
   onClose: () => void;
+  // Opened from a notice: the change to mark in the history.
+  mark?: HistoryMark | null;
+  // The left-column slot the free days render into while popped out.
+  freeDock?: HTMLElement | null;
 }
 
-function Editor({ item, data, act, toast, open, onDelete, onClose }: EditorProps) {
+function Editor({ item, data, act, toast, open, onDelete, onClose, mark, freeDock }: EditorProps) {
   const [f, setF] = useState(() => fromItem(item));
   const [tried, setTried] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -579,7 +740,7 @@ function Editor({ item, data, act, toast, open, onDelete, onClose }: EditorProps
         </section>
 
         <div className="detail-sec form-stack">
-          <ShipmentFields f={f} set={setF} data={data} tried={tried} idp="e" reached={data.stages.indexOf(item.stage)} />
+          <ShipmentFields f={f} set={setF} data={data} tried={tried} idp="e" reached={data.stages.indexOf(item.stage)} freeDock={freeDock} canPop title={item.title} />
         </div>
 
         <section className="detail-sec" aria-labelledby="files-title">
@@ -603,12 +764,7 @@ function Editor({ item, data, act, toast, open, onDelete, onClose }: EditorProps
           {files.viewing && <FileViewer file={files.viewing} files={item.files.filter((x) => x.viewable)} onClose={() => files.setViewing(null)} />}
         </section>
 
-        <section className="detail-sec" aria-labelledby="hist-title">
-          <div className="review-sec-head">
-            <h3 id="hist-title">History</h3>
-          </div>
-          <ActivityList entries={item.history || []} me={me} empty="No changes recorded yet. Changes are recorded from now on, with who made them." />
-        </section>
+        <DetachableHistory entries={item.history || []} me={me} empty={HISTORY_EMPTY} mark={mark} />
       </div>
 
       <footer className="review-dock autosave-dock" aria-label="Save status">

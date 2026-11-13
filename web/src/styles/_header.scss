@@ -26,3 +26,13 @@
 .access-role { display: inline-flex; align-items: center; gap: 7px; padding: 0 11px 0 4px; }
 .access-icon { width: 22px; height: 22px; background: var(--ok-bg); color: var(--accent); display: inline-flex; align-items: center; justify-content: center; }
 .access-scope { display: inline-flex; align-items: center; padding: 0 12px; border-left: 1px solid var(--rule); background: var(--surface-2); color: var(--muted); }
+
+// Currency picker: the same 30px chip as the log-out button beside it.
+.fx-pick select {
+  height: 30px; padding: 0 22px 0 9px; border: 1px solid var(--rule); border-radius: 4px; background: var(--surface);
+  font: inherit; font-size: 12px; font-weight: 600; color: var(--ink-2); cursor: pointer;
+  appearance: none; background-image: linear-gradient(45deg, transparent 50%, var(--muted) 50%), linear-gradient(135deg, var(--muted) 50%, transparent 50%);
+  background-position: calc(100% - 11px) 13px, calc(100% - 7px) 13px; background-size: 4px 4px; background-repeat: no-repeat;
+}
+.fx-pick select:hover { background-color: var(--sunk); color: var(--ink); }
+.fx-pick select:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }

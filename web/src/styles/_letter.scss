@@ -1,0 +1,65 @@
+// The update letter a client reads when they open a notification.
+@use 'breakpoints' as *;
+
+/* Hallmark · component: dialog (notification update letter) · genre: modern-minimal · theme: project tokens
+ * states: open (rises in) · close (button, Escape, backdrop) · focus (Open shipment first) · reduced motion (no rise)
+ * contrast: pass — masthead white on --navy, body --ink on --surface, tags ink on tint
+ */
+.letter { width: min(560px, calc(100vw - 32px)); display: flex; flex-direction: column; overflow: hidden; }
+.letter:not([open]) { display: none; }
+.letter-mast { position: relative; display: flex; align-items: flex-end; justify-content: space-between; gap: 16px; padding: 20px 56px 16px 24px; background: var(--navy); color: var(--on-navy, #FFFFFF); border-bottom: 3px solid var(--accent); }
+.letter-mark { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.letter-brand { font-size: 20px; line-height: 1.1; font-weight: 400; letter-spacing: -0.01em; }
+.letter-brand b { font-weight: 700; }
+.letter-issue { font-size: 13px; opacity: 0.78; }
+.letter-date { flex: 0 0 auto; font-size: 13px; opacity: 0.78; white-space: nowrap; }
+.letter-x { position: absolute; top: 8px; right: 8px; color: inherit; }
+.letter-x:hover { background: rgba(255, 255, 255, 0.12); }
+.letter-body { flex: 1 1 auto; overflow-y: auto; padding: 24px 24px 8px; display: flex; flex-direction: column; gap: 16px; }
+.letter-kicker { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; margin: 0; font-size: 13px; color: var(--ink-2); }
+.letter-tag { display: inline-flex; align-items: center; height: 24px; padding: 0 10px; border-radius: 999px; background: var(--sunk); color: var(--ink); font-weight: 600; font-size: 12px; }
+.letter-tag--stage, .letter-tag--created { background: var(--ok-bg); color: var(--ok-ink); }
+.letter-tag--finalized { background: var(--ok-bg); color: var(--ok-fg); }
+.letter-tag--due_soon, .letter-tag--free_days, .letter-tag--charges { background: var(--chg-bg); color: var(--chg-ink); }
+.letter-title { margin: -8px 0 0; font-family: var(--mono); font-size: 28px; line-height: 1.15; font-weight: 500; letter-spacing: 0.01em; color: var(--ink); overflow-wrap: anywhere; }
+.letter-lead { display: flex; flex-direction: column; gap: 6px; font-size: 16px; line-height: 1.5; color: var(--ink); }
+.letter-lead p { margin: 0; }
+.letter-sec { display: flex; flex-direction: column; gap: 8px; padding-top: 16px; border-top: 1px solid var(--rule-soft); }
+.letter-sec-title { margin: 0; font-size: 13px; font-weight: 600; color: var(--ink-2); }
+.letter-progress-top { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: baseline; gap: 4px 12px; font-size: 13px; color: var(--ink-2); }
+.letter-progress-top b { color: var(--ink); }
+.letter-stage { font-weight: 600; color: var(--ink); }
+.letter-sec .bar { height: 8px; }
+.letter-next { margin: 0; font-size: 13px; color: var(--muted); }
+.letter-quote p { margin: 0; color: var(--ink); }
+.letter-quote { padding: 16px; border-top: 0; background: var(--sunk); box-shadow: inset 3px 0 0 var(--navy); }
+.letter-where { font-weight: 600; }
+.letter-facts { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; margin: 0; }
+.letter-facts dt { font-size: 12px; color: var(--muted); }
+.letter-facts dd { margin: 2px 0 0; font-weight: 600; color: var(--ink); overflow-wrap: anywhere; }
+.letter-fees { padding: 16px; border-top: 0; background: var(--chg-bg); }
+.letter-fees .letter-sec-title { color: var(--chg-ink); font-size: 15px; font-weight: 400; }
+.letter-fees .letter-sec-title b { font-weight: 700; color: var(--chg-fg); }
+.letter-fees dl { display: grid; gap: 4px; margin: 0; }
+.letter-fees dl > div { display: flex; justify-content: space-between; gap: 12px; }
+.letter-fees dt { color: var(--chg-ink); }
+.letter-fees dd { margin: 0; font-weight: 700; color: var(--chg-ink); white-space: nowrap; }
+.letter-foot { display: flex; flex-wrap: wrap; gap: 8px; padding: 16px 24px 20px; border-top: 1px solid var(--rule-soft); }
+.letter-foot .btn { padding: 0 16px; }
+.letter[open] .letter-body > * { animation: letter-rise 360ms cubic-bezier(0.2, 0, 0, 1) backwards; }
+.letter[open] .letter-body > :nth-child(2) { animation-delay: 40ms; }
+.letter[open] .letter-body > :nth-child(3) { animation-delay: 80ms; }
+.letter[open] .letter-body > :nth-child(n + 4) { animation-delay: 120ms; }
+@keyframes letter-rise { from { opacity: 0; transform: translateY(8px); } }
+/* The stage bar fills from the left once its section has risen in. */
+.letter[open] .letter-sec .bar > span { transform-origin: left center; animation: letter-fill 900ms cubic-bezier(0.2, 0, 0, 1) 320ms backwards; }
+@keyframes letter-fill { from { transform: scaleX(0); } }
+@include reduced-motion { .letter[open] .letter-body > *, .letter[open] .letter-sec .bar > span { animation: none; } }
+@include below(560px) {
+  .letter-mast { padding: 16px 52px 12px 16px; }
+  .letter-body { padding: 20px 16px 8px; }
+  .letter-foot { padding: 12px 16px 16px; }
+  .letter-foot .btn { flex: 1 1 auto; }
+  .letter-title { font-size: 24px; }
+  .letter-facts { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}

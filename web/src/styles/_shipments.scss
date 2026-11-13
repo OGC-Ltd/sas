@@ -73,12 +73,17 @@ body { letter-spacing: -0.003em; }
 .review-meta .eyebrow { font-size: 11px; }
 .review-stage { display: flex; flex-direction: column; gap: 8px; margin-top: 4px; }
 
-/* Stage timeline: a horizontal strip of 13 dots - done (navy check), current (red), to come (grey). */
+/* Stage timeline: a horizontal strip of 13 dots - done (navy), current (red), to come (grey); the line travelled so far is amber. */
 .tl-strip { margin-top: 4px; }
 .timeline { list-style: none; margin: 0; padding: 0; display: flex; }
 .timeline li { position: relative; flex: 1 1 0; display: flex; justify-content: center; min-width: 0; }
 .timeline li:not(:first-child)::before { content: ""; position: absolute; top: 50%; right: 50%; width: 100%; height: 2px; margin-top: -1px; background: var(--track); }
-.timeline li.tl-done::before, .timeline li.tl-now::before { background: var(--navy); }
+/* The travelled line fills in amber from stage 1, one link after another. */
+.timeline li.tl-done::before, .timeline li.tl-now::before { background: var(--track) linear-gradient(var(--amber), var(--amber)) left / 0% 100% no-repeat; animation: stage-fill 260ms cubic-bezier(0.2, 0, 0, 1) forwards; animation-delay: calc((var(--i) - 1) * 90ms); }
+/* Each reached dot's outer ring turns amber as the line arrives at it. */
+li.tl-done .tl-dot, li.tl-now .tl-dot { animation: stage-ring 220ms ease-out both; animation-delay: calc(var(--i) * 90ms + 170ms); }
+.timeline li.tl-now .tl-dot { box-shadow: 0 0 0 2px var(--surface), 0 0 0 4px var(--amber); }
+li.tl-done .tl-dot { box-shadow: 0 0 0 2px var(--surface), 0 0 0 4px var(--amber); }
 .tl-dot { position: relative; z-index: 1; width: 22px; height: 22px; border-radius: 50%; display: grid; place-items: center; font-size: 10px; font-weight: 700; background: var(--surface); border: 2px solid var(--control); color: var(--muted); font-variant-numeric: tabular-nums; }
 li.tl-done .tl-dot { background: var(--navy); border-color: var(--navy); color: #FFFFFF; }
 li.tl-now .tl-dot { background: var(--accent); border-color: var(--accent); color: #FFFFFF; box-shadow: 0 0 0 4px var(--chg-bg); }
@@ -152,6 +157,39 @@ li.tl-now .tl-dot { background: var(--accent); border-color: var(--accent); colo
 .stagestrip { list-style: none; margin: 0; padding: 0; display: flex; min-width: 1040px; background: var(--surface); border: 1px solid var(--rule); }
 .stagestrip li { position: relative; flex: 1 1 0; min-width: 0; }
 .stagestrip li:not(:first-child)::before { content: ""; position: absolute; top: 25px; right: 50%; width: 100%; height: 2px; background: var(--track); }
+/* One shipment picked: the line it has travelled, up to its stage, in amber. */
+.stagestrip li.ss-reached:not(:first-child)::before { height: 3px; background: var(--track) linear-gradient(var(--amber), var(--amber)) left / 0% 100% no-repeat; animation: stage-fill 260ms cubic-bezier(0.2, 0, 0, 1) forwards; animation-delay: calc((var(--i) - 1) * 90ms); }
+.stagestrip li.ss-reached .ss-dot { border-color: var(--amber); box-shadow: 0 0 0 3px var(--surface), 0 0 0 5px var(--amber); animation: stage-ring 220ms ease-out both; animation-delay: calc(var(--i) * 90ms + 170ms); }
+/* A link of the line drawn left to right; the grey track shows until it is reached. */
+/* Once reached, ocean transit rings water blue and the final stage green, instead of amber.
+   Before a shipment reaches them they have no ring, like every other stage. */
+.stagestrip li.ss-reached.is-ocean .ss-dot { box-shadow: 0 0 0 3px var(--surface), 0 0 0 5px var(--ph-transit); }
+.stagestrip li.ss-reached.is-ocean .ss-dot { border-color: var(--ph-transit); }
+.timeline li.tl-done.is-ocean .tl-dot, .timeline li.tl-now.is-ocean .tl-dot { box-shadow: 0 0 0 2px var(--surface), 0 0 0 4px var(--ph-transit); }
+.stagestrip li.ss-reached.is-final .ss-dot { box-shadow: 0 0 0 3px var(--surface), 0 0 0 5px var(--ph-exit); }
+.stagestrip li.ss-reached.is-final .ss-dot { border-color: var(--ph-exit); }
+.timeline li.tl-done.is-final .tl-dot, .timeline li.tl-now.is-final .tl-dot { box-shadow: 0 0 0 2px var(--surface), 0 0 0 4px var(--ph-exit); }
+/* The stage a shipment is at now glows softly in its ring colour; stages it has passed stay
+   steady. The glow starts once the line has reached it. */
+.stagestrip li, .timeline li { --ring: var(--amber); }
+.stagestrip li.is-ocean, .timeline li.is-ocean { --ring: var(--ph-transit); }
+.stagestrip li.is-final, .timeline li.is-final { --ring: var(--ph-exit); }
+.stagestrip li.ss-now .ss-dot { --rg: 3px; --rw: 5px; animation: stage-ring 220ms ease-out both, now-glow 2.4s ease-in-out infinite; animation-delay: calc(var(--i) * 90ms + 170ms), calc(var(--i) * 90ms + 400ms); }
+.timeline li.tl-now .tl-dot { --rg: 2px; --rw: 4px; animation: stage-ring 220ms ease-out both, now-glow 2.4s ease-in-out infinite; animation-delay: calc(var(--i) * 90ms + 170ms), calc(var(--i) * 90ms + 400ms); }
+@keyframes now-glow {
+  0%, 100% { box-shadow: 0 0 0 var(--rg) var(--surface), 0 0 0 var(--rw) var(--ring), 0 0 0 var(--rw) transparent; }
+  50% { box-shadow: 0 0 0 var(--rg) var(--surface), 0 0 0 var(--rw) var(--ring), 0 0 14px calc(var(--rw) + 3px) color-mix(in srgb, var(--ring) 40%, transparent); }
+}
+/* The "Now" tags breathe with it. */
+.tl-now, .free-here { animation: now-dim 2.4s ease-in-out infinite; }
+@keyframes now-dim { 50% { opacity: 0.55; } }
+@keyframes stage-fill { to { background-size: 100% 100%; } }
+/* A ring drawn outward: from nothing to its full amber width. */
+@keyframes stage-ring { from { box-shadow: 0 0 0 0 var(--surface), 0 0 0 0 transparent; } }
+@include reduced-motion {
+  .timeline li::before, .stagestrip li::before { animation: none !important; background-size: 100% 100% !important; }
+  .tl-dot, .ss-dot, .tl-now, .free-here { animation: none !important; }
+}
 .stagestrip button { position: relative; width: 100%; height: 100%; display: flex; flex-direction: column; align-items: center; gap: 6px; padding: 14px 4px 12px; background: none; border: 0; border-bottom: 3px solid transparent; text-align: center; cursor: pointer; font: inherit; color: var(--ink-2); }
 .stagestrip button:hover { background: var(--surface-2); }
 .stagestrip button[aria-pressed="true"] { background: var(--selected-row); border-bottom-color: var(--accent); }
@@ -187,6 +225,11 @@ li.tl-now .tl-dot { background: var(--accent); border-color: var(--accent); colo
 .lines-carousel .lines { display: grid; grid-auto-flow: column; grid-template-columns: none; grid-auto-columns: calc((100% - 48px) / 4); gap: 16px; overflow-x: auto; scroll-snap-type: x mandatory; scrollbar-width: none; padding: 2px; margin: -2px; }
 .lines-carousel .lines::-webkit-scrollbar { display: none; }
 .lines-carousel .linecard { scroll-snap-align: start; }
+.lines-carousel .linecard .bar > span { transform-origin: left center; }
+/* Where in the row of lines you are: a thumb the share of lines in view, moved with the scroll. */
+.lines-track { display: block; position: relative; height: 3px; margin-top: 12px; overflow: hidden; background: var(--rule-soft); }
+.lines-track > span { position: absolute; inset: 0 auto 0 0; background: var(--navy); transform-origin: left center; transition: transform 120ms linear; }
+@include reduced-motion { .lines-track > span { transition: none; } }
 .lines-arrow { position: absolute; top: 50%; z-index: 2; width: 36px; height: 36px; margin-top: -18px; display: grid; place-items: center; border-radius: 50%; background: var(--surface); border: 1px solid var(--rule); box-shadow: 0 2px 8px var(--shadow-soft); color: var(--ink); cursor: pointer; }
 .lines-arrow:hover { border-color: var(--accent); color: var(--accent); }
 .lines-prev { left: -20px; }
@@ -249,6 +292,11 @@ li.tl-now .tl-dot { background: var(--accent); border-color: var(--accent); colo
 .act-row::before { content: ''; position: absolute; left: 3px; top: 7px; width: 6px; height: 6px; border-radius: 50%; background: var(--ink-2); }
 .act-row::after { content: ''; position: absolute; left: 5.5px; top: 17px; bottom: 0; width: 1px; background: var(--rule); }
 .act-row:last-child::after { display: none; }
+/* The change a notification was about, when one was opened from the bell. */
+.act-row.is-marked { margin: 0 -8px 8px; padding: 8px 8px 12px 24px; background: var(--selected-row); box-shadow: inset 3px 0 0 var(--accent); }
+.act-row.is-marked::before { left: 11px; top: 33px; background: var(--accent); }
+.act-row.is-marked::after { display: none; }
+.act-from { display: block; margin-bottom: 4px; font-size: 12px; font-weight: 600; color: var(--accent); }
 .act-head { font-size: 13px; line-height: 1.4; overflow-wrap: anywhere; }
 .act-who { font-weight: 600; color: var(--ink); }
 .act-what { color: var(--ink-2); }
@@ -277,7 +325,23 @@ button.cost-tile:disabled { cursor: default; opacity: 0.7; }
 /* Free days, demurrage and storage in the shipment form. */
 .free-edit { margin: 0; padding: 0; border: 0; min-width: 0; }
 .free-edit legend { padding: 0; margin-bottom: 8px; }
-.free-rows { margin: 0; padding: 0; list-style: none; border: 1px solid var(--rule); border-radius: var(--radius); }
+/* Stages reached, folded by phase. */
+.free-phases { display: flex; flex-direction: column; border: 1px solid var(--rule); border-radius: var(--radius); }
+.free-phase + .free-phase { border-top: 1px solid var(--rule); }
+.free-phase > summary { display: flex; align-items: center; gap: 8px; min-height: 40px; padding: 6px 10px; list-style: none; cursor: pointer; font-size: 13px; }
+.free-phase > summary::-webkit-details-marker { display: none; }
+.free-phase > summary:hover { background: var(--surface-2); }
+.free-phase > summary:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.free-phase-chev { display: inline-flex; color: var(--muted); transform: rotate(-90deg); transition: transform 150ms cubic-bezier(0.2, 0, 0, 1); }
+.free-phase[open] .free-phase-chev { transform: none; color: var(--ink-2); }
+.free-phase-name { font-weight: 600; color: var(--ink); }
+.free-phase-range { color: var(--muted); font-size: 12px; }
+.free-phase-state { margin-left: auto; font-size: 12px; color: var(--ink-2); white-space: nowrap; }
+.free-phase-state.is-over { color: var(--accent); font-weight: 600; }
+.free-phase-state .free-here { margin-left: 0; }
+.free-phase .free-rows { border-top: 1px solid var(--rule-soft); }
+@include reduced-motion { .free-phase-chev { transition: none; } }
+.free-rows { margin: 0; padding: 0; list-style: none; }
 .free-row { display: grid; grid-template-columns: minmax(0, 1fr) 96px; gap: 6px 10px; align-items: end; padding: 10px; border-top: 1px solid var(--rule-soft); }
 .free-row:first-child { border-top: 0; }
 .free-row.is-now { background: var(--surface-2); }
@@ -304,6 +368,40 @@ button.cost-tile:disabled { cursor: default; opacity: 0.7; }
 .fees-sum > div { display: flex; justify-content: space-between; gap: 12px; font-size: 13px; }
 .fees-sum dt { color: var(--ink-2); }
 .fees-sum dd { margin: 0; font-weight: 600; color: var(--ink); white-space: nowrap; }
+
+/* Free days for the client: the total and what it costs, then the stages that went over. */
+.fees2 { display: flex; flex-direction: column; gap: 16px; margin-top: 8px; }
+.fees2-lead { padding: 12px 16px; background: var(--sunk); box-shadow: inset 3px 0 0 var(--ok-fg); }
+.fees2-lead.is-over { background: var(--chg-bg); box-shadow: inset 3px 0 0 var(--chg-fg); }
+.fees2-big { margin: 0; font-size: 18px; line-height: 1.3; color: var(--ink); }
+.fees2-lead.is-over .fees2-big b { color: var(--chg-fg); }
+.fees2-why { margin: 4px 0 0; font-size: 13px; color: var(--ink-2); }
+.fees2-cost { display: grid; gap: 8px; margin: 0; }
+.fees2-cost > div { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; padding-bottom: 8px; border-bottom: 1px solid var(--rule-soft); }
+.fees2-cost dt { display: flex; flex-direction: column; font-weight: 600; color: var(--ink); }
+.fees2-cost dd { margin: 0; font-size: 16px; font-weight: 700; color: var(--ink); white-space: nowrap; }
+.fees-rate { font-size: 12px; font-weight: 400; color: var(--muted); }
+.fees2-sub { margin: 0; font-size: 13px; font-weight: 600; color: var(--ink-2); }
+.fees2-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 12px; }
+.fees2-list.is-compact { gap: 8px; margin-top: 8px; }
+.fee-stage { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.fee-top { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; }
+.fee-name { min-width: 0; color: var(--ink); font-weight: 500; }
+.fee-over { flex: 0 0 auto; color: var(--chg-fg); white-space: nowrap; }
+.fee-left { flex: 0 0 auto; color: var(--ink); white-space: nowrap; }
+.fee-used-of { flex: 0 0 auto; font-size: 13px; color: var(--ink-2); white-space: nowrap; }
+.fee-note { font-size: 12px; color: var(--muted); }
+.fee-meter { display: flex; gap: 2px; height: 6px; background: var(--track); border-radius: var(--radius-sm); overflow: hidden; }
+.fee-meter > span { display: block; flex-basis: 0; min-width: 2px; }
+.fee-free { background: var(--ok-fg); }
+.fee-past { background: var(--chg-fg); }
+.fee-used { background: var(--navy); }
+.fee-rest { background: transparent; }
+.fees2-fine { border-top: 1px solid var(--rule-soft); padding-top: 8px; }
+.fees2-fine > summary { cursor: pointer; font-size: 13px; font-weight: 500; color: var(--ink-2); }
+.fees2-fine > summary:hover { color: var(--ink); }
+.fees2-fine > summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.fees2-unknown { margin: 0; }
 
 /* Email switches on people. */
 .mail-toggle { display: inline-flex; align-items: center; gap: 6px; font-size: 12.5px; color: var(--ink-2); cursor: pointer; white-space: nowrap; }
@@ -336,3 +434,65 @@ button.cost-tile:disabled { cursor: default; opacity: 0.7; }
 .imp-badge.is-update { background: #EAF1FB; color: var(--ph-transit); }
 .imp-badge.is-error { background: var(--chg-bg); color: var(--chg-fg); }
 .where-preview { margin-top: 6px; overflow-wrap: anywhere; }
+
+/* Hallmark · component: consignments table beside the docked history · genre: modern-minimal · theme: project tokens
+ * redesign: full (one component) · shape: app screen · keeps every row button, handler, aria-current and group fold
+ * states: default · hover · focus (ring inside the frame) · active · current (accent edge, shared with the dock) · empty (unchanged)
+ * signature: the open shipment's accent edge runs on its row and on the history beside it, so the two read as one
+ * contrast: pass — ids --ink in mono, status --ink-2, dates --ink-2, ETA --ink
+ * pre-emit critique: P4 H4 E4 S4 R5 V4 — a two-tier ledger row instead of three squeezed columns; no new colour
+ */
+.hist-toggle { display: inline-flex; align-items: center; gap: 4px; }
+/* The popped-out history, docked on the left of the consignments table; it scrolls on its own and stays in view. */
+/* The column on the left of the table that popped-out panels dock in: the free days above the
+   history. It stays in view; with both out they share its height and each scrolls on its own. */
+.side-dock { position: sticky; top: 80px; flex: 0 1 340px; min-width: 280px; max-height: calc(100vh - 96px); display: flex; flex-direction: column; gap: 16px; }
+.free-dock-slot { display: contents; }
+.hist-dock, .free-dock { flex: 0 1 auto; min-height: 0; display: flex; flex-direction: column; overflow: hidden; background: var(--surface); border: 1px solid var(--rule); }
+/* Both out: each keeps a readable share of the column and scrolls inside it. */
+.side-dock.has-two > .free-dock-slot > .free-dock, .side-dock.has-two > .hist-dock { min-height: 160px; }
+@media (max-width: 900px) {
+  .side-dock { position: static; flex: 1 1 100%; max-height: none; }
+  .hist-dock, .free-dock { max-height: 420px; }
+}
+.free-dock .hw-body { padding: 12px 12px 16px; }
+.free-legend { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; width: 100%; }
+.free-away { display: flex; flex-direction: column; gap: 4px; }
+.free-away .act-empty { margin: 0; }
+.hw-bar { display: flex; flex: 0 0 auto; align-items: center; justify-content: space-between; gap: 8px; padding: 4px 4px 4px 16px; border-bottom: 1px solid var(--rule-soft); background: var(--surface-2); box-shadow: inset 3px 0 0 var(--accent); }
+.hw-title { min-width: 0; font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.hw-item { font-family: var(--mono); color: var(--ink-2); }
+.hw-body { flex: 1 1 auto; overflow: auto; padding: 4px 16px 16px; }
+
+/* With the history docked the table is narrower, so a row stops being three squeezed columns
+   and becomes a two-tier ledger line: the consignment and its status on top, the stage and its
+   bar under them, and the phase, dates and ETA stacked on the right edge. A container query
+   keeps the wide three-column row whenever the table still has the room. */
+.has-dock .list { container: ledger / inline-size; }
+@container ledger (max-width: 760px) {
+  .row, .head { grid-template-columns: minmax(0, 1fr) auto; grid-template-areas: "id rev" "work rev"; column-gap: 24px; row-gap: 8px; }
+  .row { padding: 16px 20px; }
+  .row > :first-child { grid-area: id; }
+  .row .c-work { grid-area: work; }
+  .row .c-rev { grid-area: rev; align-self: stretch; align-items: flex-end; justify-content: space-between; text-align: right; }
+  .head { grid-template-areas: "id rev"; }
+  .head > :first-child { grid-area: id; }
+  .head .h-work { display: none; }
+  .head > :last-child { grid-area: rev; }
+  .row-title { flex-wrap: wrap; row-gap: 2px; }
+  .consignment { white-space: nowrap; }
+  .c-work-top { justify-content: flex-start; gap: 8px; }
+  .c-work-top .num { margin-left: auto; color: var(--muted); }
+  .row:focus-visible { outline-offset: -2px; }
+  .row:active { background: var(--sunk); }
+}
+@container ledger (max-width: 420px) {
+  .row { grid-template-areas: "id" "work" "rev"; grid-template-columns: minmax(0, 1fr); }
+  .row .c-rev { flex-direction: row; flex-wrap: wrap; align-items: center; justify-content: flex-start; gap: 4px 12px; text-align: left; }
+}
+
+/* The stage strip narrowed to one picked shipment: its name, and a cross to show them all. */
+.ss-picked { display: inline-flex; align-items: center; gap: 8px; max-width: 220px; padding: 0 8px 0 12px; border: 1px solid var(--accent); border-radius: 999px; background: var(--selected-row); color: var(--ink); font: inherit; font-size: 12.5px; cursor: pointer; }
+.ss-picked:hover { border-color: var(--accent-hover); }
+.ss-picked:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.ss-picked-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: var(--mono); }

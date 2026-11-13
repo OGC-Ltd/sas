@@ -10,7 +10,9 @@ $tones: (
   due_soon: (var(--await-fg), var(--await-bg)),
   finalized: (var(--ok-fg), var(--ok-bg)),
   stage: (var(--ink-2), var(--sunk)),
-  free_days: (var(--chg-fg), var(--chg-bg))
+  free_days: (var(--chg-fg), var(--chg-bg)),
+  change: (var(--ink-2), var(--sunk)),
+  charges: (var(--chg-fg), var(--chg-bg))
 );
 $ease: cubic-bezier(0.2, 0, 0, 1);
 
@@ -229,7 +231,7 @@ $ease: cubic-bezier(0.2, 0, 0, 1);
   color: var(--ink);
 }
 .nb-time { flex-shrink: 0; font-size: 11px; font-variant-numeric: tabular-nums; color: var(--muted); }
-.nb-msg { margin-top: 2px; font-size: 12px; line-height: 1.45; color: var(--ink-2); overflow-wrap: anywhere; }
+.nb-msg { white-space: pre-line; margin-top: 2px; font-size: 12px; line-height: 1.45; color: var(--ink-2); overflow-wrap: anywhere; }
 .nb-meta { margin-top: 3px; font-size: 11px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .nb-unread-dot { flex-shrink: 0; width: 7px; height: 7px; margin-top: 6px; border-radius: 50%; background: var(--accent); }
 
