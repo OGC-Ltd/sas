@@ -65,10 +65,11 @@ export const login = (code: string, token?: string) => call<Session>('/auth/logi
 // Public tracking, no session: one shipment's progress by its tracking ID (10 hex digits),
 // or by a consignment, B/L or container number the server looks up.
 // Looks again every minute while the page is open; a wrong ID or a pause is not retried.
-export function useTracking(code: string) {
+export function useTracking(code: string | null) {
   return useQuery({
     queryKey: ['track', code],
-    queryFn: () => call<Tracking>(`/track/${encodeURIComponent(code)}`),
+    enabled: !!code,
+    queryFn: () => call<Tracking>(`/track/${encodeURIComponent(code!)}`),
     refetchInterval: (q) => (q.state.error ? false : 60 * 1000),
     retry: (n, e) => !(e instanceof ApiError && (e.status === 404 || e.status === 429)) && n < 2
   });

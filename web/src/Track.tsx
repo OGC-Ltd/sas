@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import type { FormEvent, MouseEvent } from 'react';
-import { ApiError, useTracking } from './api';
+import { ApiError, useSession, useTracking } from './api';
 import { PHASES, day, isOverdue } from './model';
 import { Icon } from './ui';
 import { VoyageView } from './Voyage';
@@ -49,30 +49,41 @@ const stamp = (iso: string) => {
   return `${d.getDate()} ${MONTHS[d.getMonth()]} ${d.getFullYear()}, ${pad2(d.getHours())}:${pad2(d.getMinutes())}`;
 };
 
-export function TrackPage({ code, onTrack, onHome }: { code: string; onTrack: (code: string) => void; onHome: () => void }) {
+// code is null on /t alone: the tracking box with nothing looked up yet.
+export function TrackPage({ code, onTrack, onHome, onBack }:
+  { code: string | null; onTrack: (code: string) => void; onHome: () => void; onBack: () => void }) {
   const q = useTracking(code);
+  const signedIn = !!useSession().data?.role;
   const home = (e: MouseEvent) => { e.preventDefault(); onHome(); };
   const missing = q.error instanceof ApiError && q.error.status === 404;
   return (
     <div className="trk">
       <header className="trk-bar">
+        <button type="button" className="trk-back" onClick={onBack}>{Icon.chevronLeft(16)}<span>Back</span></button>
         <a href="/" className="trk-brand" onClick={home}>
           <img src="/up.webp" alt="" aria-hidden="true" />
           <span>SAS <b>Logistics</b></span>
         </a>
         <span className="trk-bar-ctx">Shipment tracking</span>
-        <a href="/" className="trk-signin" onClick={home}>Sign in</a>
+        <a href="/" className="trk-signin" onClick={home}>{signedIn ? 'Your shipments' : 'Sign in'}</a>
       </header>
 
       {/* The tracking box stays on top, holding the ID on show, so another is one edit away. */}
       <div className="trk-search trk-dark">
         <div className="trk-search-in">
-          <TrackForm idp="trk-top" onTrack={onTrack} initial={showRef(code)} key={code} autoFocus={missing} />
+          <TrackForm idp="trk-top" onTrack={onTrack} initial={code ? showRef(code) : ''} key={code ?? ''} autoFocus={missing || !code} />
         </div>
       </div>
 
-      <main className="trk-main" aria-busy={q.isPending}>
-        {q.isPending ? <TrackSkeleton />
+      <main className="trk-main" aria-busy={!!code && q.isPending}>
+        {!code ? (
+          <div className="trk-wrap">
+            <section className="trk-problem trk-start" aria-labelledby="trk-start-h">
+              <h1 id="trk-start-h">Track a shipment</h1>
+              <p className="trk-problem-p">Enter its tracking ID, or its consignment, B/L or container number, in the box above.</p>
+            </section>
+          </div>
+        ) : q.isPending ? <TrackSkeleton />
           : q.isError ? <div className="trk-wrap"><TrackProblem error={q.error} code={code} onRetry={() => q.refetch()} /></div>
             : <Shipment t={q.data} />}
       </main>

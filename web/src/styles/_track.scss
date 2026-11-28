@@ -69,6 +69,13 @@
 .trk-brand img { width: 22px; height: 22px; object-fit: contain; }
 .trk-brand:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .trk-bar-ctx { font-size: 13px; color: var(--muted); }
+// Back, at the start of the bar: to where the visitor came from in the app, else the main page.
+.trk-back { display: inline-flex; align-items: center; gap: 4px; height: 36px; margin-left: -8px; padding: 0 12px 0 6px; border: 0; border-right: 1px solid var(--rule); border-radius: 0; background: none; font: inherit; font-size: 13px; font-weight: 500; color: var(--ink-2); cursor: pointer; transition: color 120ms ease; }
+.trk-back svg { color: var(--muted); }
+.trk-back:hover { color: var(--ink); }
+.trk-back:hover svg { color: var(--ink-2); }
+.trk-back:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: var(--radius-sm); }
+.trk-back:active { transform: translateX(-1px); }
 .trk-signin { display: inline-flex; align-items: center; height: 36px; margin-left: auto; padding: 0 16px; border: 1px solid var(--control); border-radius: var(--radius); font-size: 13px; font-weight: 600; color: var(--ink); text-decoration: none; transition: background-color 120ms ease; }
 .trk-signin:hover { background: var(--sunk); color: var(--ink); }
 .trk-signin:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
@@ -217,5 +224,5 @@
 
 @include reduced-motion {
   .sk { animation: none; }
-  .trk-go, .trk-signin, .trk-idbtn { transition: none; }
+  .trk-go, .trk-signin, .trk-idbtn, .trk-back { transition: none; }
 }

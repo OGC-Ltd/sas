@@ -6,6 +6,13 @@
  * contrast: pass — --ink-2 on --surface; icon in --muted
  * pre-emit critique: P4 H5 E5 S4 R5 V4 — sized to the 30px access badge beside it, quieter than any page action
  */
+// Track sits beside it in the same quiet button (a link to /t).
+.topbar-actions .top-btn { height: 30px; padding: 0 10px 0 8px; gap: 6px; border: 1px solid var(--rule); background: var(--surface); font-size: 12px; font-weight: 500; color: var(--ink-2); text-decoration: none; }
+.topbar-actions .top-btn svg { width: 14px; height: 14px; color: var(--muted); }
+.top-btn:hover { background: var(--sunk); color: var(--ink); }
+.top-btn:hover svg { color: var(--ink-2); }
+.top-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.top-btn:active { transform: translateY(1px); }
 .topbar-actions .logout-btn { height: 30px; padding: 0 10px 0 8px; gap: 6px; border: 1px solid var(--rule); background: var(--surface); font-size: 12px; font-weight: 500; color: var(--ink-2); }
 .topbar-actions .logout-btn svg, .m-top .logout-btn svg { width: 14px; height: 14px; color: var(--muted); }
 .logout-btn:hover:not(:disabled) { background: var(--sunk); color: var(--ink); }
@@ -15,6 +22,8 @@
 .m-top .logout-btn span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
 @include below($phone) {
   .topbar-actions .logout-btn { width: 30px; padding: 0; gap: 0; }
+  // Track keeps its word on a phone: a lone magnifier is easy to miss.
+  .topbar-actions .top-btn { padding: 0 8px; gap: 4px; }
   .topbar-actions .logout-btn span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
 }
 

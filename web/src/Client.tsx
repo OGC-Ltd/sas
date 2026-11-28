@@ -13,7 +13,7 @@ import { whereNow } from '../../shared/where';
 import { usePanelOut } from './Activity';
 import { NoticeLetter } from './NoticeLetter';
 import type { Letter } from './NoticeLetter';
-import { CurrencyPicker, Header, Footer, LogoutButton, Overview, Bar, SiteFilterPill, ShipmentRow, FileList, FileViewer, Icon, Brand, useSiteFilter, useCollapsed, GroupHead, FoldAll, useToast, useMedia, PhaseTag, StageTimeline, ChargesTable, FeesTable, ShipmentFacts, Empty, useStageFilter, useCostFilter, useShipmentSearch, ShipmentSearch } from './ui';
+import { CurrencyPicker, Header, Footer, LogoutButton, TrackButton, Overview, Bar, SiteFilterPill, ShipmentRow, FileList, FileViewer, Icon, Brand, useSiteFilter, useCollapsed, GroupHead, FoldAll, useToast, useMedia, PhaseTag, StageTimeline, ChargesTable, FeesTable, ShipmentFacts, Empty, useStageFilter, useCostFilter, useShipmentSearch, ShipmentSearch } from './ui';
 
 // RAI's view: read-only. Shipments by shipping line, the stage each one is at, its dates,
 // the taxes and charges due, and SAS's documents. Questions go to SAS in Messages.
@@ -284,7 +284,7 @@ function ClientPhone({ data }: { data: Snapshot }) {
     <div className="m-shell">
       <header className="m-top topbar">
         <Brand context="Shipment tracker for RAI" />
-        <div className="topbar-actions"><CurrencyPicker fx={data.fx} /><NoticeBell /><LogoutButton /></div>
+        <div className="topbar-actions"><TrackButton /><CurrencyPicker fx={data.fx} /><NoticeBell /><LogoutButton /></div>
       </header>
       <div className="m-body">
         <div className="eyebrow">Shipment tracker</div>

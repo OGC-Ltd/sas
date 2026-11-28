@@ -8,6 +8,7 @@ import Client from './Client';
 import Admin from './Admin';
 import { TrackPage, trackPath } from './Track';
 import { trackRef } from '../../shared/track';
+import { APP_ENTRY, cameFromApp } from './nav';
 import './styles/main.scss';
 import type { Session } from '../../shared/api';
 
@@ -25,8 +26,10 @@ function linkToken(pathname: string) {
   return m ? m[1] : null;
 }
 // /t/SAS-XXXXX-XXXXX: a shipment's public tracking page, open without signing in. Also
-// /t/<consignment, B/L or container number>, which the server looks up.
+// /t/<consignment, B/L or container number>, which the server looks up. /t alone is the
+// page with an empty tracking box (the Track button in the header opens it): ''.
 function trackCodeOf(pathname: string) {
+  if (/^\/t\/?$/.test(pathname)) return '';
   const m = /^\/t\/([^/]+)\/?$/.exec(pathname);
   if (!m) return null;
   try {
@@ -54,13 +57,15 @@ function Root() {
     return () => window.removeEventListener('popstate', back);
   }, []);
   const nav = (to: string) => {
-    if (window.location.pathname !== to) window.history.pushState(null, '', to);
+    if (window.location.pathname !== to) window.history.pushState(APP_ENTRY, '', to);
     window.scrollTo(0, 0);
     setPath(to);
   };
   const track = (code: string) => nav(trackPath(code));
   const code = trackCodeOf(path);
-  if (code) return <TrackPage code={code} onTrack={track} onHome={() => nav('/')} />;
+  // Back steps back within the app; opened straight from a link, it goes to the main page.
+  const back = () => (cameFromApp() ? window.history.back() : nav('/'));
+  if (code !== null) return <TrackPage code={code || null} onTrack={track} onHome={() => nav('/')} onBack={back} />;
   return <App key={path} onTrack={track} />;
 }
 

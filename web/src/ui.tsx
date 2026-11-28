@@ -3,6 +3,7 @@ import type { CSSProperties, ReactNode } from 'react';
 import { useLogout, fileUrl } from './api';
 import { Icon, svg } from './icons';
 import { NoticeBell } from './Notifications';
+import { appNav } from './nav';
 import { DISPLAY_CURRENCIES, setCurrency, shownTotals, useCurrency } from './currency';
 import type { UploadFailure, UploadProgress } from './api';
 import { plural, overview, lineStats, when, phaseOf, stageIndex, stepLabel, isOverdue, chargeTotals, money, moneyList, dateRange, day, dayShort, etaLabel, CHARGE_KINDS, COSTS, costOf, costTotals } from './model';
@@ -45,7 +46,7 @@ export function Header({ role, crumb, fx }: { role: string; crumb?: string; fx?:
     <header className="topbar">
       <div className="wrap topbar-inner">
         <Brand context={<>Shipment tracker for RAI{crumb && <span className="hide-sm"> · {crumb}</span>}</>} />
-        <div className="topbar-actions"><CurrencyPicker fx={fx} /><NoticeBell /><Access role={role} /><LogoutButton /></div>
+        <div className="topbar-actions"><TrackButton /><CurrencyPicker fx={fx} /><NoticeBell /><Access role={role} /><LogoutButton /></div>
       </div>
     </header>
   );
@@ -64,6 +65,15 @@ export function CurrencyPicker({ fx }: { fx?: Fx | null }) {
         {DISPLAY_CURRENCIES.map((c) => <option key={c} value={c}>{c}</option>)}
       </select>
     </label>
+  );
+}
+
+// Opens public tracking (/t) for anyone signed in: the tracking box, Back returns here.
+export function TrackButton() {
+  return (
+    <a href="/t" className="btn top-btn" onClick={(e) => { e.preventDefault(); appNav('/t'); }} title="Track a shipment">
+      {Icon.search(14)}<span>Track</span>
+    </a>
   );
 }
 
