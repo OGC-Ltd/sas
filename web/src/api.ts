@@ -2,7 +2,7 @@ import { useEffect, useRef, useSyncExternalStore } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import type { QueryClient } from '@tanstack/react-query';
 import type {
-  ApiErrorBody, Chat, DocKind, FileInfo, ImportResult, Item, Notice, Notices, PresencePayload, PresenceState, Session, SignedOutReason, Snapshot, TypingPayload
+  ApiErrorBody, Chat, DocKind, FileInfo, ImportResult, Item, Notice, Notices, PresencePayload, PresenceState, Session, SignedOutReason, Snapshot, Tracking, TypingPayload
 } from '../../shared/api';
 
 export class ApiError extends Error {
@@ -61,6 +61,18 @@ export const emailSignInStart = (email: string) => call<{ email: string }>('/aut
 // A client who forgot their code asks for a new one by email.
 export const forgotClientCode = (email: string) => call<{ email: string }>('/auth/client/forgot', { method: 'POST', body: { email } });
 export const login = (code: string, token?: string) => call<Session>('/auth/login', { method: 'POST', body: { code, token } });
+
+// Public tracking, no session: one shipment's progress by its tracking ID (10 hex digits),
+// or by a consignment, B/L or container number the server looks up.
+// Looks again every minute while the page is open; a wrong ID or a pause is not retried.
+export function useTracking(code: string) {
+  return useQuery({
+    queryKey: ['track', code],
+    queryFn: () => call<Tracking>(`/track/${encodeURIComponent(code)}`),
+    refetchInterval: (q) => (q.state.error ? false : 60 * 1000),
+    retry: (n, e) => !(e instanceof ApiError && (e.status === 404 || e.status === 429)) && n < 2
+  });
+}
 
 export function useLogout() {
   const qc = useQueryClient();

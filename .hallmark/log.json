@@ -1,0 +1,19 @@
+[
+ {
+  "mode": "redesign",
+  "depth": "full",
+  "scope": "app",
+  "shape": "app screen",
+  "theme": "project brand",
+  "signature": "14-stop route strip on the navy status board",
+  "sections": [
+   "tracking box",
+   "status board",
+   "latest update and details",
+   "journey travel log"
+  ],
+  "waived": [],
+  "prompt": "public shipment tracking page",
+  "date": "2026-11-28"
+ }
+]

@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { Icon } from './icons';
 import { dateTimeLong } from './model';
+import { shownText, useShownCurrency } from './currency';
 import type { ActivityEntry } from '../../shared/api';
 
 // Who a change is shown against: "You" for the viewer's own changes.
@@ -45,6 +46,7 @@ export function ActivityList({ entries, me, showItem = false, initial = 5, empty
   const [all, setAll] = useState(false);
   const list = useRef<HTMLOListElement>(null);
   const marked = markedId(entries, mark);
+  useShownCurrency();
   const markIndex = marked == null ? -1 : entries.findIndex((e) => e.id === marked);
   // Bring the marked change into view inside whatever scrolls the history.
   useEffect(() => {
@@ -75,7 +77,7 @@ export function ActivityList({ entries, me, showItem = false, initial = 5, empty
               </p>
               {e.detail && (
                 <ul className="act-detail">
-                  {e.detail.split('\n').map((line, i) => <li key={i}>{lineOf(line)}</li>)}
+                  {e.detail.split('\n').map((line, i) => <li key={i}>{lineOf(shownText(line))}</li>)}
                 </ul>
               )}
               <time className="act-time" dateTime={e.at}>{dateTimeLong(e.at)}</time>

@@ -355,6 +355,7 @@ button.cost-tile:disabled { cursor: default; opacity: 0.7; }
 .rate-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 10px; margin-top: 12px; }
 .rate-row { display: grid; grid-template-columns: minmax(0, 1fr) 80px; gap: 8px; }
 .rate-row .field { margin-top: 0; }
+.rate-shown { margin: 4px 0 0; }
 .free-total { margin-top: 10px; color: var(--ink-2); }
 .free-total b { color: var(--ink); }
 

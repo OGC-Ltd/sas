@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { useCurrency } from './currency';
+import { convert, setCurrency, useCurrency, useShownCurrency } from './currency';
 import { useAction, useUpload, useSession, MAX_FILE } from './api';
 import type { ChangeEvent, ChangeEventHandler, FormEvent, MouseEvent, ReactNode } from 'react';
 import type { Action, UploadFailure, UploadProgress } from './api';
@@ -14,6 +14,8 @@ import { Team } from './Team';
 import { ShippingLines } from './ShippingLines';
 import { ChatDock } from './Chat';
 import { useOpenShipment } from './Notifications';
+import { TrackIdLine } from './Track';
+import { VoyageView } from './Voyage';
 import { plural, lineStats, dateLong, dateTimeLong, PHASES, phaseOf, isOverdue, moneyList, money, chargeTotals, stepLabel, CHARGE_KINDS, DOC_KINDS, docKindOf } from './model';
 import { Header, Footer, Overview, FileList, FilePicker, FileViewer, PendingFiles, fileSize, SiteFilterPill, ShipmentRow, Icon, useSiteFilter, useCollapsed, GroupHead, FoldAll, useToast, PhaseTag, StageTimeline, Empty, useStageFilter, useCostFilter, useShipmentSearch, ShipmentSearch } from './ui';
 import { ImportSheet } from './ImportSheet';
@@ -259,6 +261,8 @@ interface ShipmentForm {
   exitContainer: string;
   exitTag: string;
   location: string;
+  // The carrier's bill of lading number, what live tracking follows.
+  blNumber: string;
   // One row per stage reached: the day it entered and the free days it allows, as typed.
   stageLog: FormStage[];
   demurrageAmount: string;
@@ -272,12 +276,13 @@ interface FormStage {
   freeDays: string;
 }
 type TextField = Exclude<keyof ShipmentForm, 'charges' | 'stageLog'>;
-type Problems = Partial<Record<'title' | 'site' | 'finishDate' | 'eta' | 'exitContainer' | 'free' | 'rates' | ChargeKind, string>>;
+type Problems = Partial<Record<'title' | 'site' | 'finishDate' | 'eta' | 'exitContainer' | 'blNumber' | 'free' | 'rates' | ChargeKind, string>>;
 
+const PLAIN = new Intl.NumberFormat('en-US', { maximumFractionDigits: 2 });
 const blankCharge = (currencies: string[], kind: ChargeKind): FormCharge => ({ name: '', amount: '', currency: currencies[0], kind });
 const blankShipment = (data: Snapshot): ShipmentForm => ({
   site: data.sites[0] || '', title: '', info: '', stage: data.stages[0], startDate: '', finishDate: '', eta: '', charges: [],
-  exitPlate: '', exitContainer: '', exitTag: '', location: '',
+  exitPlate: '', exitContainer: '', exitTag: '', location: '', blNumber: '',
   stageLog: [{ stage: data.stages[0], enteredOn: darToday(), freeDays: '' }],
   demurrageAmount: '', demurrageCurrency: data.currencies[1] || data.currencies[0], storageAmount: '', storageCurrency: data.currencies[0]
 });
@@ -285,7 +290,7 @@ const fromItem = (it: Item): ShipmentForm => ({
   site: it.site, title: it.title, info: it.info, stage: it.stage,
   startDate: it.startDate || '', finishDate: it.finishDate || '', eta: it.eta || '',
   charges: it.charges.map((c) => ({ ...c, amount: String(c.amount) })),
-  exitPlate: it.exitPlate || '', exitContainer: it.exitContainer || '', exitTag: it.exitTag || '', location: it.location || '',
+  exitPlate: it.exitPlate || '', exitContainer: it.exitContainer || '', exitTag: it.exitTag || '', location: it.location || '', blNumber: it.blNumber || '',
   stageLog: it.stageLog.map((e) => ({ stage: e.stage, enteredOn: e.enteredOn || '', freeDays: e.freeDays === null ? '' : String(e.freeDays) })),
   demurrageAmount: it.demurrageRate ? String(it.demurrageRate.amount) : '', demurrageCurrency: it.demurrageRate?.currency || 'USD',
   storageAmount: it.storageRate ? String(it.storageRate.amount) : '', storageCurrency: it.storageRate?.currency || 'TZS'
@@ -302,9 +307,28 @@ const withStage = (f: ShipmentForm, stage: string, stages: string[]): ShipmentFo
   };
 };
 const amountOf = (v: string) => Number(v.replace(/,/g, '').trim());
+// An amount as the editor shows it: in the currency picked in the header when the rates
+// allow, else as typed. What is saved changes only when a new amount is typed, which is
+// then kept in the currency it was typed in.
+const asPicked = (amount: string, cur: string, pick: string, list: string[]): [string, string] => {
+  if (cur === pick || !list.includes(pick)) return [amount, cur];
+  if (!amount.trim()) return ['', pick];
+  const v = amountOf(amount);
+  const x = Number.isFinite(v) ? convert(v, cur, pick) : null;
+  return x === null ? [amount, cur] : [String(x), pick];
+};
+// The currency beside an amount picked: it is the header's pick, so every amount follows.
+// Without rates the amount cannot follow, so it keeps the new currency itself.
+const pickFor = (cur: string, keep: (to: string) => void) => (e: ChangeEvent<HTMLSelectElement>) => {
+  const to = e.target.value;
+  setCurrency(to);
+  if (convert(1, cur, to) === null) keep(to);
+};
 const rateBody = (amount: string, currency: string) => (amount.trim() ? { amount: amountOf(amount), currency } : null);
 // A container number as the server keeps it: capitals, no spaces or dashes.
 const containerOf = (v: string) => v.toUpperCase().replace(/[\s-]/g, '');
+// A B/L number as the server keeps it: capitals, no spaces.
+const blOf = (v: string) => v.toUpperCase().replace(/\s+/g, '');
 // What the server gets: blank charge rows are dropped, amounts become numbers.
 const toBody = ({ demurrageAmount, demurrageCurrency, storageAmount, storageCurrency, ...f }: ShipmentForm) => ({
   ...f,
@@ -314,7 +338,8 @@ const toBody = ({ demurrageAmount, demurrageCurrency, storageAmount, storageCurr
   storageRate: rateBody(storageAmount, storageCurrency),
   charges: f.charges.filter((c) => c.name.trim() || String(c.amount).trim())
     .map((c) => ({ name: c.name.trim(), amount: Number(String(c.amount).replace(/,/g, '')), currency: c.currency, kind: c.kind })),
-  exitPlate: f.exitPlate.trim().toUpperCase().replace(/\s+/g, ' '), exitContainer: containerOf(f.exitContainer.trim()), exitTag: f.exitTag.trim(), location: f.location.trim()
+  exitPlate: f.exitPlate.trim().toUpperCase().replace(/\s+/g, ' '), exitContainer: containerOf(f.exitContainer.trim()), exitTag: f.exitTag.trim(), location: f.location.trim(),
+  blNumber: blOf(f.blNumber)
 });
 function problems(f: ShipmentForm) {
   const out: Problems = {};
@@ -335,6 +360,8 @@ function problems(f: ShipmentForm) {
   }
   const box = containerOf(f.exitContainer.trim());
   if (box && !/^[A-Z]{4}\d{7}$/.test(box)) out.exitContainer = 'A container number is 4 letters and 7 digits, like MSKU1234567.';
+  const bl = blOf(f.blNumber);
+  if (bl && !/^[A-Z0-9][A-Z0-9/-]*$/.test(bl)) out.blNumber = 'A B/L number has only letters and digits, like MEDUAB123456.';
   return out;
 }
 
@@ -373,6 +400,10 @@ function ShipmentFields({ f, set, data, tried, idp, reached = -1, canPop = false
   const err: Problems = tried ? problems(f) : {};
   const field = (k: TextField) => (e: ChangeEvent<HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement>) => set({ ...f, [k]: e.target.value });
   const setCharge = (i: number, k: keyof FormCharge) => (e: ChangeEvent<HTMLInputElement | HTMLSelectElement>) => set({ ...f, charges: f.charges.map((c, j) => (j === i ? { ...c, [k]: e.target.value } : c)) });
+  const shown = useShownCurrency();
+  const chargeAmount = (i: number, cur: string) => (e: ChangeEvent<HTMLInputElement>) =>
+    set({ ...f, charges: f.charges.map((c, j) => (j === i ? { ...c, amount: e.target.value, currency: cur } : c)) });
+  const chargeCurrency = (i: number) => (to: string) => set({ ...f, charges: f.charges.map((c, j) => (j === i ? { ...c, currency: to } : c)) });
   const atExit = f.stage === data.stages[data.stages.length - 1];
   return (
     <>
@@ -423,6 +454,14 @@ function ShipmentFields({ f, set, data, tried, idp, reached = -1, canPop = false
         <input id={`${idp}-location`} className="field" value={f.location} onChange={field('location')} autoComplete="off" maxLength={120}
           placeholder="e.g. port Dar-Es-Salaam" aria-describedby={`${idp}-where`} />
         <p id={`${idp}-where`} className="small muted where-preview">{whereNow(f.title.trim() || 'This consignment', data.stages, f.stage, f.location)}</p>
+      </div>
+
+      <div>
+        <label className="label" htmlFor={`${idp}-bl`}>B/L number <span className="label-opt">Optional</span></label>
+        <input id={`${idp}-bl`} className="field mono-field" value={f.blNumber} onChange={field('blNumber')} autoComplete="off" spellCheck={false} maxLength={40}
+          placeholder="e.g. MEDUAB123456" aria-invalid={!!err.blNumber} aria-describedby={`${idp}-bl-hint`} />
+        <p id={`${idp}-bl-hint`} className="small muted where-preview">From the bill of lading. Live tracking follows the ship by it.</p>
+        {err.blNumber && <p role="alert" className="field-err">{err.blNumber}</p>}
       </div>
 
       <div>
@@ -480,16 +519,20 @@ function ShipmentFields({ f, set, data, tried, idp, reached = -1, canPop = false
         return (
           <fieldset key={kind} className="charges-edit">
             <legend className="label">{label}</legend>
-            {rows.map(({ c, i }, n) => (
-              <div key={i} className="charge-row">
-                <input className="field" aria-label={`${label} ${n + 1} name`} placeholder={example} value={c.name} onChange={setCharge(i, 'name')} />
-                <input className="field num" aria-label={`${label} ${n + 1} amount`} inputMode="decimal" placeholder="0" value={c.amount} onChange={setCharge(i, 'amount')} />
-                <select className="field" aria-label={`${label} ${n + 1} currency`} value={c.currency} onChange={setCharge(i, 'currency')}>
-                  {data.currencies.map((cur) => <option key={cur}>{cur}</option>)}
-                </select>
-                <button type="button" className="file-act" onClick={() => set({ ...f, charges: f.charges.filter((_, j) => j !== i) })} aria-label={`Remove ${label.toLowerCase()} ${n + 1}`} title="Remove">{Icon.close(16)}</button>
-              </div>
-            ))}
+            {rows.map(({ c, i }, n) => {
+              const [amount, cur] = asPicked(String(c.amount), c.currency, shown, data.currencies);
+              return (
+                <div key={i} className="charge-row">
+                  <input className="field" aria-label={`${label} ${n + 1} name`} placeholder={example} value={c.name} onChange={setCharge(i, 'name')} />
+                  <input className="field num" aria-label={`${label} ${n + 1} amount`} inputMode="decimal" placeholder="0" value={amount} onChange={chargeAmount(i, cur)}
+                    title={cur !== c.currency ? `Saved as ${c.currency} ${c.amount}` : undefined} />
+                  <select className="field" aria-label={`${label} ${n + 1} currency`} value={cur} onChange={pickFor(cur, chargeCurrency(i))}>
+                    {data.currencies.map((x) => <option key={x}>{x}</option>)}
+                  </select>
+                  <button type="button" className="file-act" onClick={() => set({ ...f, charges: f.charges.filter((_, j) => j !== i) })} aria-label={`Remove ${label.toLowerCase()} ${n + 1}`} title="Remove">{Icon.close(16)}</button>
+                </div>
+              );
+            })}
             {err[kind] && <p role="alert" className="field-err">{err[kind]}</p>}
             <div className="charges-foot">
               <button type="button" className="btn-link" onClick={() => set({ ...f, charges: [...f.charges, blankCharge(data.currencies, kind)] })}>
@@ -555,10 +598,15 @@ function FreeDaysBody({ f, set, data, idp, err, tool, bare }: FreeDaysProps & { 
   const body = toBody(f);
   const now = darToday();
   const calc = fees({ stageLog: body.stageLog, demurrageRate: body.demurrageRate, storageRate: body.storageRate }, now);
+  // A rate shows in the currency picked in the header; it is saved in the currency it was
+  // typed in, named under it when that differs.
+  const shown = useShownCurrency();
+  const savedAs = (amount: string, cur: string) => `${cur} ${PLAIN.format(amountOf(amount))}`;
   const setStage = (i: number, k: 'enteredOn' | 'freeDays') => (e: ChangeEvent<HTMLInputElement>) =>
     set({ ...f, stageLog: f.stageLog.map((x, j) => (j === i ? { ...x, [k]: e.target.value } : x)) });
-  const field = (k: 'demurrageAmount' | 'demurrageCurrency' | 'storageAmount' | 'storageCurrency') =>
-    (e: ChangeEvent<HTMLInputElement | HTMLSelectElement>) => set({ ...f, [k]: e.target.value });
+  const rateAmount = (k: 'demurrage' | 'storage', cur: string) => (e: ChangeEvent<HTMLInputElement>) =>
+    set({ ...f, [`${k}Amount`]: e.target.value, [`${k}Currency`]: cur });
+  const rateCurrency = (k: 'demurrage' | 'storage') => (to: string) => set({ ...f, [`${k}Currency`]: to });
   // Phases opened or folded by hand; the rest follow where the shipment is.
   const [folds, setFolds] = useState<Partial<Record<PhaseKey, boolean>>>({});
   return (
@@ -619,17 +667,21 @@ function FreeDaysBody({ f, set, data, idp, err, tool, bare }: FreeDaysProps & { 
       </div>
       {err.free && <p role="alert" className="field-err">{err.free}</p>}
       <div className="rate-grid">
-        {([['demurrage', 'Cost of Demurrage Per Day', f.demurrageAmount, f.demurrageCurrency], ['storage', 'Cost of Storage Per Day', f.storageAmount, f.storageCurrency]] as const).map(([k, label, amount, cur]) => (
-          <div key={k}>
-            <label className="label" htmlFor={`${idp}-${k}`}>{label}</label>
-            <div className="rate-row">
-              <input id={`${idp}-${k}`} className="field num" inputMode="decimal" placeholder="0" value={amount} onChange={field(k === 'demurrage' ? 'demurrageAmount' : 'storageAmount')} />
-              <select className="field" aria-label={`${label} currency`} value={cur} onChange={field(k === 'demurrage' ? 'demurrageCurrency' : 'storageCurrency')}>
-                {data.currencies.map((x) => <option key={x}>{x}</option>)}
-              </select>
+        {([['demurrage', 'Cost of Demurrage Per Day', f.demurrageAmount, f.demurrageCurrency], ['storage', 'Cost of Storage Per Day', f.storageAmount, f.storageCurrency]] as const).map(([k, label, typed, typedIn]) => {
+          const [amount, cur] = asPicked(typed, typedIn, shown, data.currencies);
+          return (
+            <div key={k}>
+              <label className="label" htmlFor={`${idp}-${k}`}>{label}</label>
+              <div className="rate-row">
+                <input id={`${idp}-${k}`} className="field num" inputMode="decimal" placeholder="0" value={amount} onChange={rateAmount(k, cur)} />
+                <select className="field" aria-label={`${label} currency`} value={cur} onChange={pickFor(cur, rateCurrency(k))}>
+                  {data.currencies.map((x) => <option key={x}>{x}</option>)}
+                </select>
+              </div>
+              {cur !== typedIn && <p className="rate-shown small muted num">Saved as {savedAs(typed, typedIn)} a day</p>}
             </div>
-          </div>
-        ))}
+          );
+        })}
       </div>
       {err.rates && <p role="alert" className="field-err">{err.rates}</p>}
       <p className="free-total small" role="status">
@@ -720,6 +772,7 @@ function Editor({ item, data, act, toast, open, onDelete, onClose, mark, freeDoc
       <header className="review-head">
         <div className="review-meta"><span className="eyebrow">{item.site}</span><PhaseTag stages={data.stages} it={item} /></div>
         <h2 className="consignment-h">{item.title}</h2>
+        <TrackIdLine code={item.trackCode} />
         <div className="review-head-status">
           <span className="small ink2">Stage {data.stages.indexOf(item.stage) + 1} of {data.stages.length} · {item.stage}</span>
           <button type="button" className="ch-delete review-delete" onClick={() => onDelete(item)} disabled={act.isPending}
@@ -738,6 +791,8 @@ function Editor({ item, data, act, toast, open, onDelete, onClose, mark, freeDoc
           <div className="review-sec-head"><h3 id="tl-title">Progress RAI sees</h3><span className="small muted">{stepLabel(data.stages, preview)}</span></div>
           <StageTimeline stages={data.stages} it={preview} />
         </section>
+
+        <LiveTracking item={item} act={act} />
 
         <div className="detail-sec form-stack">
           <ShipmentFields f={f} set={setF} data={data} tried={tried} idp="e" reached={data.stages.indexOf(item.stage)} freeDock={freeDock} canPop title={item.title} />
@@ -773,6 +828,37 @@ function Editor({ item, data, act, toast, open, onDelete, onClose, mark, freeDoc
         </p>
       </footer>
     </aside>
+  );
+}
+
+// Live tracking with ShipsGo: started by hand, as it spends one ShipsGo credit; after that
+// the server reads the voyage again every few hours, and Check now reads it at once (free).
+function LiveTracking({ item, act }: { item: Item; act: Action }) {
+  const [err, setErr] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const lt = item.liveTrack;
+  if (!lt) return null;
+  const by = [lt.by.bl && `B/L ${lt.by.bl}`, lt.by.container && `container ${lt.by.container}`].filter(Boolean).join(' and ');
+  const run = () => {
+    setErr(null);
+    setBusy(true);
+    act.mutate({ path: `/items/${item.no}/live`, method: 'POST', body: {} }, { onError: (e) => setErr(e.message), onSettled: () => setBusy(false) });
+  };
+  return (
+    <section className="detail-sec" aria-labelledby="live-title">
+      <div className="review-sec-head">
+        <h3 id="live-title">Live tracking</h3>
+        {lt.id && <button type="button" className="btn-link" onClick={run} disabled={busy}>{busy ? 'Checking…' : 'Check now'}</button>}
+      </div>
+      {!lt.id ? (by ? (
+        <div className="live-start">
+          <p className="small ink2">Follow the ship with ShipsGo by {by}. Starting uses one ShipsGo credit; it then updates by itself every few hours.</p>
+          <button type="button" className="btn btn-s" onClick={run} disabled={busy}>{busy ? 'Starting…' : 'Start live tracking'}</button>
+        </div>
+      ) : <p className="small muted">Add the B/L number below, or a container number, to follow the ship.</p>)
+        : item.voyage ? <VoyageView v={item.voyage} /> : <p className="small muted">Waiting for the first report from ShipsGo.</p>}
+      {(err || lt.error) && <p role="alert" className="field-err">{err || lt.error}</p>}
+    </section>
   );
 }
 

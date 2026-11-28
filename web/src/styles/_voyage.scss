@@ -1,0 +1,82 @@
+/* Hallmark · shape: app screen (component: the ship) · genre: modern-minimal · theme: project tokens (SAS signal red, navy, DM Sans; transit blue for the sea) · v2.0.0 · redesign: full
+ * Hallmark · pre-emit critique: P4 H5 E4 S5 R4 V4 · weakest: P, the ship is a 14px glyph on the line; signature is the passage, the two ports set large with the sea between them as a line that carries the ship at its progress
+ * Hallmark · dismissed: F6 (the status line is words, "At sea", never figures)
+ * Component · status and vessel, the passage (from, the sea line, to), the map bled to the card's edges on the tracking page, the carrier's container events as a log in the journey's form, the checked line · states: sailing, before sailing, arrived, no position, no events
+ */
+// The voyage from ShipsGo (Voyage.tsx). Used in the editor, RAI's shipment panel and the public
+// tracking page, so it sizes itself by its own width, not the window's.
+@use 'breakpoints' as *;
+
+.vy { container: vy / inline-size; display: grid; gap: 24px; min-width: 0; }
+
+/* Status first, set as the lead; the vessel and its voyage under it. */
+.vy-head { display: grid; gap: 8px; }
+.vy-status { margin: 0; font-size: 24px; font-weight: 600; line-height: 1.2; letter-spacing: -0.01em; color: var(--ink); overflow-wrap: break-word; min-width: 0; text-wrap: balance; }
+.vy-vessel { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 16px; margin: 0; font-size: 14px; color: var(--ink-body); }
+.vy-vessel-name { display: inline-flex; align-items: center; gap: 8px; font-weight: 600; color: var(--ink); }
+.vy-vessel-name svg { color: var(--ph-transit); }
+.vy-voy { font-size: 13px; color: var(--muted); }
+
+/* The passage: the ports at either end, the sea between them as a line. */
+.vy-passage { display: grid; gap: 12px; }
+.vy-ports { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px 24px; margin: 0; }
+.vy-port { display: grid; align-content: start; gap: 2px; min-width: 0; }
+.vy-port.is-to { text-align: right; }
+.vy-port dt { font-size: 13px; color: var(--muted); }
+.vy-port dd { margin: 0; overflow-wrap: break-word; min-width: 0; }
+.vy-port dd.vy-port-name { margin-top: 4px; font-size: 22px; font-weight: 600; line-height: 1.2; color: var(--ink); }
+.vy-port dd.vy-port-country { font-size: 14px; color: var(--ink-2); }
+.vy-port dd.vy-port-when { margin-top: 4px; font-size: 13px; color: var(--ink-body); }
+
+.vy-line { position: relative; height: 24px; background: linear-gradient(var(--ph-transit), var(--ph-transit)) left 0 top 8px / 8px 8px no-repeat; }
+.vy-line::before, .vy-line-fill { content: ''; position: absolute; z-index: 0; left: 0; right: 0; top: 11px; height: 2px; border-radius: var(--radius-sm); }
+.vy-line::before { background: var(--track); }
+.vy-line-fill { background: var(--ph-transit); transform: scaleX(var(--p)); transform-origin: left center; }
+// The two ports as end stops: the one left behind filled, the one ahead open.
+.vy-line::after { content: ''; position: absolute; right: 0; top: 8px; width: 8px; height: 8px; background: var(--surface); border: 2px solid var(--ph-transit); border-radius: var(--radius-sm); box-sizing: border-box; }
+.vy-line-ship { position: absolute; top: 0; left: calc(var(--p) * 100%); display: grid; place-items: center; width: 24px; height: 24px; color: var(--on-dark); background: var(--ph-transit); border-radius: var(--radius); box-shadow: 0 0 0 3px var(--surface); transform: translateX(-50%); }
+.vy-note { margin: 0; font-size: 13px; color: var(--ink-2); }
+
+@container vy (max-width: 360px) {
+  .vy-status { font-size: 20px; }
+  .vy-port dd.vy-port-name { font-size: 18px; }
+}
+
+/* The map: a plate under the passage. On the tracking page it runs to the card's edges. */
+.vy-map { margin: 0; overflow: hidden; border: 1px solid var(--rule); border-radius: var(--radius); background: var(--sunk); }
+.vy-map iframe { display: block; width: 100%; height: 280px; border: 0; }
+.vy-map figcaption { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 4px 12px; padding: 12px 16px; font-size: 13px; color: var(--muted); border-top: 1px solid var(--rule); background: var(--surface); }
+.vy-map a { display: inline-flex; align-items: center; min-height: 24px; color: var(--ink); font-weight: 500; text-decoration: underline; text-decoration-color: var(--rule); text-underline-offset: 3px; transition: color 120ms ease, text-decoration-color 120ms ease; }
+.vy-map a:hover { color: var(--accent); text-decoration-color: currentColor; }
+.vy-map a:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: var(--radius-sm); transition: none; }
+.vy-map a:active { color: var(--ink); }
+@include below(480px) { .vy-map iframe { height: 220px; } }
+
+/* The carrier's container events, newest first, in the journey's travel-log form: the day on the
+ * left, a mark on a line, the event and its port. Expected events sit open and muted. */
+.vy-log-wrap { display: grid; gap: 16px; }
+.vy-log-h { margin: 0; font-size: 15px; font-weight: 600; color: var(--ink); }
+.vy-log { --day: 104px; margin: 0; padding: 0; list-style: none; }
+.vy-log li { position: relative; display: grid; grid-template-columns: var(--day) minmax(0, 1fr); column-gap: 40px; padding-bottom: 16px; }
+.vy-log li:last-child { padding-bottom: 0; }
+.vy-log li::before { content: ''; position: absolute; left: calc(var(--day) + 19px); top: 8px; bottom: -8px; width: 2px; background: var(--rule); }
+.vy-log li:last-child::before { display: none; }
+.vy-log li::after { content: ''; position: absolute; left: calc(var(--day) + 16px); top: 5px; width: 8px; height: 8px; box-sizing: border-box; background: var(--ph-transit); border: 2px solid var(--ph-transit); border-radius: var(--radius-sm); box-shadow: 0 0 0 4px var(--surface); }
+.vy-log li.is-next::after { background: var(--surface); border-color: var(--control); }
+.vy-log li.is-done + li.is-done::before, .vy-log li.is-done::before { background: var(--ph-transit); }
+.vy-log li.is-next::before { background: var(--rule); }
+.vy-ev-day { display: grid; align-content: start; gap: 2px; font-size: 13px; line-height: 20px; color: var(--ink-2); }
+.vy-ev-est { font-size: 12px; line-height: 16px; color: var(--muted); }
+.vy-ev-what { min-width: 0; font-size: 15px; line-height: 20px; font-weight: 500; color: var(--ink); overflow-wrap: break-word; }
+.vy-ev-place { display: block; margin-top: 2px; font-size: 13px; font-weight: 400; color: var(--muted); }
+.vy-log li.is-next .vy-ev-what { font-weight: 400; color: var(--ink-2); }
+@container vy (max-width: 400px) {
+  .vy-log { --day: 76px; }
+  .vy-log li { column-gap: 32px; }
+  .vy-log li::before { left: calc(var(--day) + 15px); }
+  .vy-log li::after { left: calc(var(--day) + 12px); }
+}
+
+.vy-checked { margin: 0; padding-top: 16px; border-top: 1px solid var(--rule-soft); font-size: 13px; color: var(--muted); }
+
+.live-start { display: grid; justify-items: start; gap: 12px; }

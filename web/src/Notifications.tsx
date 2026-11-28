@@ -13,6 +13,7 @@ import { createPortal } from 'react-dom';
 import { useNotices, useReadNotices } from './api';
 import { Icon } from './icons';
 import { when } from './model';
+import { shownText, useShownCurrency } from './currency';
 import type { Notice, NoticeKind } from '../../shared/api';
 
 // Anything can open a shipment by its number; the page showing shipments listens. A notice
@@ -117,6 +118,7 @@ function NoticeFeed({ open, top, anchor, onClose }: FeedProps) {
   const q = useNotices();
   const read = useReadNotices();
   const panel = useRef<HTMLElement>(null);
+  useShownCurrency();
   const items = q.data?.items ?? [];
   const through = q.data?.through ?? 0;
   const unread = q.data?.unread ?? 0;
@@ -232,7 +234,7 @@ function NoticeFeed({ open, top, anchor, onClose }: FeedProps) {
                     <span className="nb-name">{n.title}</span>
                     <time className="nb-time" dateTime={n.at}>{when(n.at, now)}</time>
                   </span>
-                  <span className="nb-msg">{n.text}</span>
+                  <span className="nb-msg">{shownText(n.text)}</span>
                   <span className="nb-meta">{kind.label} · {n.site}</span>
                 </span>
                 {fresh && <span className="nb-unread-dot" aria-label="Unread" />}

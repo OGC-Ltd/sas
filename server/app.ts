@@ -14,11 +14,13 @@ import type {
 } from './rows.ts';
 import type {
   ActivityEntry, Charge, Chat, ChatMessage, ClientLink, DocKind, Feedback, FileInfo, ImportResult, ImportRow, Item, LinkStatus, Notice, NoticeKind, Notices,
-  PresencePayload, PresenceState, Rate, ReviewEvent, Role, Session, Snapshot, StageEntry
+  LiveTrack, PresencePayload, PresenceState, Rate, ReviewEvent, Role, Session, Snapshot, StageEntry, Tracking, Voyage
 } from '../shared/api.ts';
+import { MAX_TRACK_REF, formatTrack, parseTrack, refKey } from '../shared/track.ts';
 import { darToday, fees, stageClocks } from '../shared/fees.ts';
 import { whereNow } from '../shared/where.ts';
 import { fxRates, startFx } from './fx.ts';
+import { ShipsGoError, carrierOf, refreshVoyage, startShipsGo, startTracking } from './shipsgo.ts';
 
 // The shipment stages SAS Logistics reports on, in order. Fixed: SAS picks one per
 // shipment and cannot rename them. A shipment's progress is its place in this list.
@@ -40,7 +42,7 @@ export const STAGES = [
 ];
 // Stages that were renamed, old name (lower case) to new: an older Excel sheet still imports.
 export const STAGE_RENAMES: Record<string, string> = { 'origin loading & port handling': 'Origin & Port Loading' };
-export const CURRENCIES = ['TZS', 'USD'];
+export const CURRENCIES = ['TZS', 'USD', 'KES'];
 const CHARGE_KINDS = ['tax', 'line'];
 const DOC_KINDS = ['bl', 'shipping'];
 const MAX_CHARGES = 30;
@@ -55,6 +57,9 @@ const SESSION_MAX_AGE = 400 * 24 * 60 * 60;
 const LOCK_MS = 15 * 60 * 1000;
 const MAX_LINK_FAILS = 5;
 const MAX_IP_FAILS = 10;
+// Public tracking: tracking IDs that match nothing, per IP address, before a 15-minute pause.
+// 40-bit IDs and 30 tries per quarter hour put guessing one far out of reach.
+const MAX_TRACK_MISSES = 30;
 // /client takes a code alone, so it also has one limit for everyone: after 200 wrong
 // codes in 15 minutes it waits, while each client's full /c/<token> link still works.
 const MAX_CODE_ONLY_FAILS = 200;
@@ -214,13 +219,30 @@ const container = (v: unknown) => {
   return s || null;
 };
 
+// A bill of lading number as the carrier prints it: letters and digits (some carriers add
+// dashes or slashes), kept in capitals without spaces.
+const blNo = (v: unknown) => {
+  const s = text(v, 'B/L number', { required: false, max: 40 }).toUpperCase().replace(/\s+/g, '');
+  if (s && !/^[A-Z0-9][A-Z0-9/-]*$/.test(s)) throw new HttpError(400, 'invalid', 'A B/L number has only letters and digits, like MEDUAB123456');
+  return s || null;
+};
+// What live tracking follows: the B/L number, and a container number, which is the Port Exit
+// container or else the consignment number when that is itself a container number.
+const trackBy = (r: Pick<ItemRow, 'bl_number' | 'exit_container' | 'title'>) => {
+  const t = r.title.toUpperCase().replace(/[\s-]/g, '');
+  return { bl: r.bl_number, container: r.exit_container || (/^[A-Z]{4}\d{7}$/.test(t) ? t : null) };
+};
+const voyageOfRow = (r: Pick<ItemRow, 'sg_voyage'>): Voyage | null => (r.sg_voyage ? JSON.parse(r.sg_voyage) as Voyage : null);
+const liveTrackOf = (r: ItemRow): LiveTrack => ({ id: r.sg_id, by: trackBy(r), error: r.sg_error, checkedAt: r.sg_checked_at });
+
 function itemRow(r: ItemRow, stageRows: StageRow[]) {
   return {
     stageLog: stageLogFor(r, stageRows),
     demurrageRate: rateOf(r.demurrage_rate, r.demurrage_currency), storageRate: rateOf(r.storage_rate, r.storage_currency),
     no: r.no, site: r.site, title: r.title, info: r.info, stage: r.stage, pct: r.pct,
     startDate: r.start_date, finishDate: r.finish_date, eta: r.eta, charges: chargeList(r.charges),
-    exitPlate: r.exit_plate, exitContainer: r.exit_container, exitTag: r.exit_tag, location: r.location,
+    exitPlate: r.exit_plate, exitContainer: r.exit_container, exitTag: r.exit_tag, location: r.location, trackCode: r.track_code ?? '',
+    blNumber: r.bl_number, voyage: voyageOfRow(r),
     createdAt: r.created_at, updatedAt: r.updated_at
   };
 }
@@ -372,7 +394,7 @@ export function snapshot(db: DatabaseSync, projectId: number, role: Role, linkId
     fx: fxRates(db),
     items: items.map((r): Item => ({
       ...itemRow(r, stageRows[r.id] || []), unread: unread[r.no] || 0, events: byNo[r.no] || [], files: files[r.id] || [], feedback: feedback[r.no] || [],
-      ...(role === 'admin' ? { feedbackUnread: feedbackUnread[r.no] || 0, history: history[r.id] || [] } : {})
+      ...(role === 'admin' ? { feedbackUnread: feedbackUnread[r.no] || 0, history: history[r.id] || [], liveTrack: liveTrackOf(r) } : {})
     })),
     chat: chatFor(db, projectId, role, linkId)
   };
@@ -463,10 +485,13 @@ export interface AppOptions {
   fxFetch?: typeof fetch;
   // The hour, in Dar es Salaam, from which the day's demurrage and storage notices go out.
   chargesHour?: number;
+  // ShipsGo API token (default SHIPSGO_TOKEN) and the fetch it uses; tests give their own.
+  shipsgoToken?: string;
+  shipsgoFetch?: typeof fetch;
 }
 
 export function createApp(db: DatabaseSync, { webDist, filesDir = mkdtempSync(join(tmpdir(), 'pm-files-')), secureCookies = process.env.COOKIE_SECURE === '1', noticeMailMs = 60 * 1000, chargesHour = 7,
-  fxKey = process.env.FX_KEY || '', fxFetch = fetch }: AppOptions = {}) {
+  fxKey = process.env.FX_KEY || '', fxFetch = fetch, shipsgoToken = process.env.SHIPSGO_TOKEN || '', shipsgoFetch = fetch }: AppOptions = {}) {
   mkdirSync(filesDir, { recursive: true });
   const cleanupExpiredItems = () => {
     try {
@@ -498,7 +523,7 @@ export function createApp(db: DatabaseSync, { webDist, filesDir = mkdtempSync(jo
   const byCode = (code: string) => {
     const rows = all<LinkRow>(db, "SELECT * FROM links WHERE role = 'client' AND code = ?", code);
     const live = rows.filter((l) => linkStatus(l) === 'active');
-    if (live.length > 1) throw new HttpError(409, 'need_link', 'Open the full link SAS Logistics sent you, then enter its code.');
+    if (live.length > 1) throw new HttpError(409, 'need_link', 'Open the full link you were sent, then enter its code.');
     return live[0] || rows[0] || null;
   };
   const onTeam = (email: string) => one<{ project_id: number }>(db, 'SELECT project_id FROM team_members WHERE email = ? ORDER BY project_id LIMIT 1', email);
@@ -530,6 +555,46 @@ export function createApp(db: DatabaseSync, { webDist, filesDir = mkdtempSync(jo
     }
     res.set('Cache-Control', 'no-store');
     next();
+  });
+
+  // ---- public tracking ----
+  // Anyone with a shipment's tracking ID sees how it is moving, with no sign-in: progress
+  // only (see Tracking in shared/api.ts). A reference that is not a tracking ID is looked up
+  // as the consignment number, then the B/L number, then the container number (any case,
+  // spaces and dashes ignored). That answer leaves the tracking ID out, so knowing a
+  // consignment number never hands out the private link. Misses count against the IP.
+  const KEYED = (col: string) => `upper(replace(replace(${col}, ' ', ''), '-', ''))`;
+  const byRef = db.prepare(`SELECT * FROM items WHERE deleted_at IS NULL AND (${KEYED('title')} = ?1 OR ${KEYED('bl_number')} = ?1 OR ${KEYED('exit_container')} = ?1)
+    ORDER BY ${KEYED('title')} = ?1 DESC, ${KEYED('bl_number')} = ?1 DESC, updated_at DESC LIMIT 1`);
+  app.get('/api/track/:code', (req, res, next) => {
+    try {
+      const key = `track:${req.ip}`;
+      const until = limits.lockedUntil(key);
+      if (until) {
+        const mins = Math.max(1, Math.ceil((until - Date.now()) / 60000));
+        throw new HttpError(429, 'too_many_attempts', `Too many tracking IDs that match nothing. Try again in ${mins} minute${mins === 1 ? '' : 's'}.`);
+      }
+      const ref = String(req.params.code || '').trim();
+      const code = ref.length <= MAX_TRACK_REF ? parseTrack(ref) : null;
+      let r = code ? one<ItemRow>(db, 'SELECT * FROM items WHERE track_code = ? AND deleted_at IS NULL', code) : undefined;
+      const byId = !!r;
+      if (!r && ref && ref.length <= MAX_TRACK_REF) r = byRef.get(refKey(ref)) as ItemRow | undefined;
+      if (!r) {
+        limits.fail(key, MAX_TRACK_MISSES);
+        throw new HttpError(404, 'not_found', 'Nothing matches that. Check the tracking ID or consignment number.');
+      }
+      const log = stageLogFor(r, all<StageRow>(db, 'SELECT * FROM item_stages WHERE item_id = ?', r.id));
+      const body: Tracking = {
+        code: byId ? r.track_code! : '', consignment: r.title, line: r.site, stages: STAGES, stage: r.stage,
+        log: log.map(({ stage: s, enteredOn }) => ({ stage: s, enteredOn })),
+        status: r.info, location: r.location, startDate: r.start_date, finishDate: r.finish_date, eta: r.eta, updatedAt: r.updated_at,
+        // The voyage, without the container numbers.
+        voyage: (() => { const v = voyageOfRow(r); return v ? { ...v, containers: [] } : null; })()
+      };
+      res.json(body);
+    } catch (e) {
+      next(e);
+    }
   });
 
   // ---- sessions ----
@@ -1000,6 +1065,8 @@ export function createApp(db: DatabaseSync, { webDist, filesDir = mkdtempSync(jo
         `${plural(current.daysOver, 'day')} over the free days at ${it.stage}.${so}`, `charges:${it.id}:${now}`);
     }
   };
+  // Voyages under way, every few hours; open pages reload to pick them up.
+  startShipsGo(db, shipsgoToken, shipsgoFetch, notify);
   // Exchange rates every two days; open pages reload to pick them up.
   startFx(db, fxKey, fxFetch, () => {
     for (const { id } of all<{ id: number }>(db, 'SELECT id FROM projects')) notify(id);
@@ -1266,7 +1333,7 @@ export function createApp(db: DatabaseSync, { webDist, filesDir = mkdtempSync(jo
   // one stage forward. Going back (to correct a mistake) is allowed. A spreadsheet upload
   // may put a shipment at any stage (anyStage), since it brings in work already under way.
   type ShipmentCols = Pick<ItemRow, 'site' | 'title' | 'info' | 'stage' | 'pct' | 'start_date' | 'finish_date' | 'eta' | 'charges'
-    | 'exit_plate' | 'exit_container' | 'exit_tag' | 'location' | 'demurrage_rate' | 'demurrage_currency' | 'storage_rate' | 'storage_currency'>;
+    | 'exit_plate' | 'exit_container' | 'exit_tag' | 'location' | 'bl_number' | 'demurrage_rate' | 'demurrage_currency' | 'storage_rate' | 'storage_currency'>;
   interface Shipment { cols: ShipmentCols; log: StageEntry[] }
   interface ShipmentOpts {
     exceptId?: number;
@@ -1328,6 +1395,7 @@ export function createApp(db: DatabaseSync, { webDist, filesDir = mkdtempSync(jo
         exit_plate: plate(b.exitPlate), exit_container: container(b.exitContainer),
         exit_tag: text(b.exitTag, 'Container tag', { required: false, max: 40 }) || null,
         location: text(b.location, 'Cargo location', { required: false, max: 120 }) || null,
+        bl_number: blNo(b.blNumber),
         demurrage_rate: dem?.amount ?? null, demurrage_currency: dem?.currency ?? null,
         storage_rate: sto?.amount ?? null, storage_currency: sto?.currency ?? null
       },
@@ -1343,7 +1411,7 @@ export function createApp(db: DatabaseSync, { webDist, filesDir = mkdtempSync(jo
   // A saved shipment as a body the routes accept, for a spreadsheet row to update.
   const bodyOf = (it: ItemRow, log: StageEntry[]): Record<string, unknown> => ({
     site: it.site, title: it.title, info: it.info, stage: it.stage, startDate: it.start_date, finishDate: it.finish_date, eta: it.eta,
-    charges: chargeList(it.charges), exitPlate: it.exit_plate, exitContainer: it.exit_container, exitTag: it.exit_tag, location: it.location, stageLog: log,
+    charges: chargeList(it.charges), exitPlate: it.exit_plate, exitContainer: it.exit_container, exitTag: it.exit_tag, location: it.location, blNumber: it.bl_number, stageLog: log,
     demurrageRate: rateOf(it.demurrage_rate, it.demurrage_currency), storageRate: rateOf(it.storage_rate, it.storage_currency)
   });
 
@@ -1353,13 +1421,13 @@ export function createApp(db: DatabaseSync, { webDist, filesDir = mkdtempSync(jo
   const rateText = (amount: number | null, currency: string | null) => (amount === null || !currency ? '' : `${currency} ${amount.toLocaleString('en-US')} a day`);
   const viewOf = (c: ShipmentCols, log: StageEntry[]): View => ({
     title: c.title, site: c.site, stage: c.stage, info: c.info, start_date: c.start_date, finish_date: c.finish_date, eta: c.eta, charges: c.charges,
-    exit_plate: c.exit_plate, exit_container: c.exit_container, exit_tag: c.exit_tag, location: c.location,
+    exit_plate: c.exit_plate, exit_container: c.exit_container, exit_tag: c.exit_tag, location: c.location, bl_number: c.bl_number,
     free_days: log.filter((e) => e.freeDays !== null).map((e) => `${e.stage} ${e.freeDays}`).join(', '),
     demurrage: rateText(c.demurrage_rate, c.demurrage_currency), storage: rateText(c.storage_rate, c.storage_currency)
   });
   // One line per changed field, "Field: before → after", for the activity log.
   const FIELD_LABELS: [string, string][] = [['title', 'Consignment'], ['site', 'Shipping line'], ['stage', 'Stage'], ['location', 'Cargo location'], ['info', 'Status'],
-    ['start_date', 'Start date'], ['finish_date', 'Finish date'], ['eta', 'ETA'], ['charges', 'Charges'],
+    ['bl_number', 'B/L number'], ['start_date', 'Start date'], ['finish_date', 'Finish date'], ['eta', 'ETA'], ['charges', 'Charges'],
     ['exit_plate', 'Plate number'], ['exit_container', 'Container number'], ['exit_tag', 'Container tag'],
     ['free_days', 'Free days'], ['demurrage', 'Cost of Demurrage Per Day'], ['storage', 'Cost of Storage Per Day']];
   const clip = (v: unknown) => { const s = String(v ?? '').replace(/\s+/g, ' ').trim(); return s ? (s.length > 80 ? `${s.slice(0, 79)}…` : s) : '—'; };
@@ -1451,10 +1519,10 @@ export function createApp(db: DatabaseSync, { webDist, filesDir = mkdtempSync(jo
     const now = new Date().toISOString();
     const c = s.cols;
     const { lastInsertRowid } = db.prepare(`INSERT INTO items (project_id, no, site, title, info, stage, pct, start_date, finish_date, eta, charges,
-                exit_plate, exit_container, exit_tag, location, demurrage_rate, demurrage_currency, storage_rate, storage_currency, created_at, updated_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(
+                exit_plate, exit_container, exit_tag, location, bl_number, demurrage_rate, demurrage_currency, storage_rate, storage_currency, created_at, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(
       req.projectId, next, c.site, c.title, c.info, c.stage, c.pct, c.start_date, c.finish_date, c.eta, c.charges,
-      c.exit_plate, c.exit_container, c.exit_tag, c.location, c.demurrage_rate, c.demurrage_currency, c.storage_rate, c.storage_currency, now, now
+      c.exit_plate, c.exit_container, c.exit_tag, c.location, c.bl_number, c.demurrage_rate, c.demurrage_currency, c.storage_rate, c.storage_currency, now, now
     );
     const id = Number(lastInsertRowid);
     saveLog(id, s.log);
@@ -1564,8 +1632,41 @@ export function createApp(db: DatabaseSync, { webDist, filesDir = mkdtempSync(jo
   // Every field of a shipment can be corrected, the consignment number included.
   api.patch('/items/:no', only('admin'), handle((req) => {
     const it = findItem(req);
-    editShipment(req, it, shipment(req.body, req.projectId, { exceptId: it.id, prevStage: it.stage, prevLog: logOf(it) }));
+    const s = shipment(req.body, req.projectId, { exceptId: it.id, prevStage: it.stage, prevLog: logOf(it) });
+    editShipment(req, it, s);
+    // Live tracking follows the numbers it started with: new ones need it started again.
+    const was = trackBy(it), now = trackBy({ ...it, ...s.cols });
+    if (it.sg_id && (was.bl !== now.bl || was.container !== now.container)) {
+      db.prepare('UPDATE items SET sg_id = NULL, sg_voyage = NULL, sg_checked_at = NULL, sg_error = NULL WHERE id = ?').run(it.id);
+      log(req, 'Stopped live tracking', `${s.cols.title}: the B/L or container number changed`, it.id);
+    }
   }));
+
+  // Live tracking (server/shipsgo.ts). The first call registers the shipment with ShipsGo by
+  // its B/L and container number (one ShipsGo credit); later calls only read the voyage again.
+  api.post('/items/:no/live', only('admin'), (req, res, next) => {
+    void (async () => {
+      const it = findItem(req);
+      if (!shipsgoToken) throw new HttpError(503, 'not_configured', 'Live tracking is not set up on this server yet (SHIPSGO_TOKEN).');
+      let id = it.sg_id;
+      if (!id) {
+        const by = trackBy(it);
+        if (!by.bl && !by.container) throw new HttpError(400, 'invalid', 'Add the B/L number or a container number first, then start live tracking');
+        try {
+          id = await startTracking(shipsgoToken, { reference: formatTrack(it.track_code!), bl: by.bl, container: by.container, carrier: carrierOf(it.site) }, shipsgoFetch);
+        } catch (e) {
+          if (e instanceof ShipsGoError) throw new HttpError(e.status === 402 ? 402 : 502, 'shipsgo', e.message);
+          throw e;
+        }
+        db.prepare('UPDATE items SET sg_id = ?, sg_error = NULL WHERE id = ?').run(id, it.id);
+        const what = [by.bl && `B/L ${by.bl}`, by.container && `container ${by.container}`].filter(Boolean).join(' and ');
+        log(req, 'Started live tracking', `${it.title}: by ${what}`, it.id);
+      }
+      await refreshVoyage(db, shipsgoToken, it.id, id, shipsgoFetch);
+      notify(req.projectId);
+      respond(req, res);
+    })().catch(next);
+  });
 
   // ---- spreadsheet upload ----
   // The page reads the spreadsheet and sends its rows. Each row is a consignment: one already
@@ -1640,7 +1741,7 @@ export function createApp(db: DatabaseSync, { webDist, filesDir = mkdtempSync(jo
         for (const k of ['startDate', 'finishDate', 'eta']) if (cell(r?.[k])) body[k] = cell(r?.[k]);
         // Money is in the row's currency, USD when the column is left out or empty.
         const currency = cell(r?.currency).toUpperCase() || 'USD';
-        if (!CURRENCIES.includes(currency)) throw new HttpError(400, 'invalid', `Currency must be ${CURRENCIES.join(' or ')}`);
+        if (!CURRENCIES.includes(currency)) throw new HttpError(400, 'invalid', `Currency must be ${CURRENCIES.slice(0, -1).join(', ')} or ${CURRENCIES.at(-1)}`);
         const taxes = amountCell(r?.taxes, 'Taxes and duties');
         const lineCharge = amountCell(r?.lineCharge, 'Shipping line charge');
         let list = (body.charges as Charge[] | undefined) ?? [];

@@ -1,6 +1,8 @@
 import { useEffect, useState } from 'react';
 import { login, emailSignInStart, forgotClientCode } from './api';
 import { Icon } from './ui';
+import { TrackForm } from './Track';
+import { PHASES } from './model';
 import type { FormEvent } from 'react';
 import type { Session, SignedOutReason } from '../../shared/api';
 
@@ -40,9 +42,13 @@ interface GateProps {
   // Why this browser is signed out, if it was signed in before.
   notice?: SignedOutReason | null;
   onEnter: (session: Session) => void;
+  // A tracking ID entered beside sign-in: opens that shipment's public page.
+  onTrack: (code: string) => void;
 }
 
-export function Gate({ token, tab = 'client', notice, onEnter }: GateProps) {
+// The page is split: on one side anyone can track a shipment by its ID, with no sign-in;
+// on the other, SAS and RAI sign in. Under 60rem the tracking pane sits above the card.
+export function Gate({ token, tab = 'client', notice, onEnter, onTrack }: GateProps) {
   const [who, setWho] = useState<Who>(token ? 'client' : tab);
   const [mode, setMode] = useState<Mode>('code');
   // The address stays the main one: /client and /signin only pick the first tab.
@@ -50,37 +56,65 @@ export function Gate({ token, tab = 'client', notice, onEnter }: GateProps) {
   const pick = (to: Who) => { if (to !== who) { setWho(to); setMode('code'); } };
 
   return (
-    <div className="gate">
-      <main className="gate-card" aria-labelledby="gate-title">
-        <header className="gate-brand">
-          <img src="/up.webp" alt="" aria-hidden="true" />
-          <span className="gate-brand-name">SAS <b>Logistics</b></span>
-          <span className="gate-brand-ctx">Shipment tracker</span>
-        </header>
+    <div className="gate-split">
+      <TrackPane onTrack={onTrack} />
+      <div className="gate">
+        <main className="gate-card" aria-labelledby="gate-title">
+          <header className="gate-brand">
+            <img src="/up.webp" alt="" aria-hidden="true" />
+            <span className="gate-brand-name">SAS <b>Logistics</b></span>
+            <span className="gate-brand-ctx">Shipment tracker</span>
+          </header>
 
-        {!token && (
-          <div className="gate-tabs" role="tablist" aria-label="Sign in as">
-            <button type="button" role="tab" id="gate-tab-client" className="gate-tab" aria-selected={who === 'client'} aria-controls="gate-panel"
-              onClick={() => pick('client')}>Client</button>
-            <button type="button" role="tab" id="gate-tab-team" className="gate-tab" aria-selected={who === 'team'} aria-controls="gate-panel"
-              onClick={() => pick('team')}>SAS team</button>
+          {!token && (
+            <div className="gate-tabs" role="tablist" aria-label="Sign in as">
+              <button type="button" role="tab" id="gate-tab-client" className="gate-tab" aria-selected={who === 'client'} aria-controls="gate-panel"
+                onClick={() => pick('client')}>Client</button>
+              <button type="button" role="tab" id="gate-tab-team" className="gate-tab" aria-selected={who === 'team'} aria-controls="gate-panel"
+                onClick={() => pick('team')}>SAS team</button>
+            </div>
+          )}
+
+          <div className="gate-body" id="gate-panel" role={token ? undefined : 'tabpanel'} aria-labelledby={token ? undefined : `gate-tab-${who}`}>
+            {mode === 'email'
+              ? <NewCode key={who} who={who} onDone={() => setMode('code')} />
+              : <CodeSignIn key={`${who}-${mode}`} who={who} backup={mode === 'backup'} token={token} notice={notice} onEnter={onEnter}
+                onNewCode={() => setMode('email')} onBackup={(on) => setMode(on ? 'backup' : 'code')} />}
           </div>
-        )}
 
-        <div className="gate-body" id="gate-panel" role={token ? undefined : 'tabpanel'} aria-labelledby={token ? undefined : `gate-tab-${who}`}>
-          {mode === 'email'
-            ? <NewCode key={who} who={who} onDone={() => setMode('code')} />
-            : <CodeSignIn key={`${who}-${mode}`} who={who} backup={mode === 'backup'} token={token} notice={notice} onEnter={onEnter}
-              onNewCode={() => setMode('email')} onBackup={(on) => setMode(on ? 'backup' : 'code')} />}
-        </div>
-
-        <footer className="gate-card-foot">
-          <span className="gate-lock" aria-hidden="true">{Icon.lock(14)}</span>
-          <p>{who === 'client' ? 'Your code is yours alone. No code yet? Ask SAS Logistics.' : 'Your code is yours alone. Not on the team yet? Ask a colleague to add you.'}</p>
-        </footer>
-      </main>
-      <p className="gate-legal"><span aria-label={`Copyright ${new Date().getFullYear()}`}>© {new Date().getFullYear()}</span></p>
+          <footer className="gate-card-foot">
+            <span className="gate-lock" aria-hidden="true">{Icon.lock(14)}</span>
+            <p>{who === 'client' ? 'Your code is yours alone. No code yet? Ask SAS Logistics.' : 'Your code is yours alone. Not on the team yet? Ask a colleague to add you.'}</p>
+          </footer>
+        </main>
+        <p className="gate-legal"><span aria-label={`Copyright ${new Date().getFullYear()}`}>© {new Date().getFullYear()}</span></p>
+      </div>
     </div>
+  );
+}
+
+// Public tracking, beside sign-in. The rail under the form is the journey every shipment
+// takes: 14 stages in four phases, each phase in its own colour, as the tracker shows them.
+function TrackPane({ onTrack }: { onTrack: (code: string) => void }) {
+  return (
+    <section className="gate-track trk-dark" aria-labelledby="gate-track-h">
+      <div className="gate-track-in">
+        <h2 id="gate-track-h" className="gate-track-h">Track a shipment</h2>
+        <p className="gate-track-p">Enter your tracking ID or consignment number. No sign-in needed.</p>
+        <TrackForm idp="gate-track" onTrack={onTrack} />
+        <div className="gate-rail" aria-hidden="true">
+          {PHASES.map((p) => <span key={p.key} style={{ '--ph': p.color, flexGrow: p.to - p.from + 1 }} />)}
+        </div>
+        <ul className="gate-phases" aria-label="What tracking shows">
+          {PHASES.map((p) => (
+            <li key={p.key} style={{ '--ph': p.color }}>
+              <span className="gate-phase-name">{p.label}</span>
+              <span className="gate-phase-n num">{p.from === p.to ? `Stage ${p.from + 1}` : `Stages ${p.from + 1} to ${p.to + 1}`}</span>
+            </li>
+          ))}
+        </ul>
+      </div>
+    </section>
   );
 }
 

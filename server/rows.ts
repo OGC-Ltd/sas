@@ -72,6 +72,14 @@ export type ItemRow = {
   exit_container: string | null;
   exit_tag: string | null;
   location: string | null;
+  track_code: string | null;
+  bl_number: string | null;
+  // ShipsGo live tracking (server/shipsgo.ts): its shipment id, the last voyage it reported
+  // (JSON), when it was last asked, and the last error.
+  sg_id: number | null;
+  sg_voyage: string | null;
+  sg_checked_at: string | null;
+  sg_error: string | null;
   demurrage_rate: number | null;
   demurrage_currency: string | null;
   storage_rate: number | null;

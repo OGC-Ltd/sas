@@ -321,6 +321,19 @@ function migrate(db: DatabaseSync) {
   for (const c of ['exit_plate', 'exit_container', 'exit_tag']) if (!itemCols.has(c)) db.exec(`ALTER TABLE items ADD COLUMN ${c} TEXT`);
   // Where the cargo is now, as SAS types it ("port Dar-Es-Salaam").
   if (!itemCols.has('location')) db.exec('ALTER TABLE items ADD COLUMN location TEXT');
+  // The B/L number, and ShipsGo live tracking: its shipment id, the voyage it last reported
+  // (JSON), when it was last asked and the last error (server/shipsgo.ts).
+  for (const [c, t] of [['bl_number', 'TEXT'], ['sg_id', 'INTEGER'], ['sg_voyage', 'TEXT'], ['sg_checked_at', 'TEXT'], ['sg_error', 'TEXT']]) {
+    if (!itemCols.has(c)) db.exec(`ALTER TABLE items ADD COLUMN ${c} ${t}`);
+  }
+  // The public tracking ID: 10 random hex digits (40 bits), shown as SAS-XXXXX-XXXXX. Anyone
+  // holding it sees the shipment's progress at /t/<id>, without signing in. The trigger gives
+  // every new shipment one, however it is added (the form, an Excel upload, the seed).
+  if (!itemCols.has('track_code')) db.exec('ALTER TABLE items ADD COLUMN track_code TEXT');
+  db.exec(`UPDATE items SET track_code = upper(hex(randomblob(5))) WHERE track_code IS NULL;
+  CREATE UNIQUE INDEX IF NOT EXISTS items_track_code ON items (track_code);
+  CREATE TRIGGER IF NOT EXISTS items_track_code_new AFTER INSERT ON items WHEN NEW.track_code IS NULL
+  BEGIN UPDATE items SET track_code = upper(hex(randomblob(5))) WHERE id = NEW.id; END;`);
   // Daily demurrage and storage rates, typed by SAS (an amount and its currency, or NULL).
   for (const [c, t] of [['demurrage_rate', 'REAL'], ['demurrage_currency', 'TEXT'], ['storage_rate', 'REAL'], ['storage_currency', 'TEXT']]) {
     if (!itemCols.has(c)) db.exec(`ALTER TABLE items ADD COLUMN ${c} ${t}`);

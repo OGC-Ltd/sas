@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { useCurrency } from './currency';
+import { VoyageView } from './Voyage';
 import { ChatDock } from './Chat';
 import { NoticeBell, useOpenShipment } from './Notifications';
 import { useMarkRead } from './api';
@@ -200,6 +201,12 @@ function ShipmentBody({ item, stages, phone, canPop = false }: { item: Item; sta
         <p className="review-update">{item.info || 'No status update yet.'}</p>
         <ShipmentFacts stages={stages} it={item} />
       </section>
+      {item.voyage && (
+        <section className="detail-sec" aria-labelledby={`vy-${item.no}`}>
+          <div className="review-sec-head"><h3 id={`vy-${item.no}`}>The ship</h3></div>
+          <VoyageView v={item.voyage} />
+        </section>
+      )}
       <section className="detail-sec" aria-labelledby={`ch-${item.no}`}>
         <div className="review-sec-head"><h3 id={`ch-${item.no}`}>Taxes and charges due</h3></div>
         <ChargesTable charges={item.charges} />

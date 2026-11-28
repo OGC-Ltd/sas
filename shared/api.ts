@@ -106,6 +106,14 @@ export interface Item {
   exitTag: string | null;
   // Where the cargo is now, as SAS typed it.
   location: string | null;
+  // The bill of lading number, as on the carrier's B/L (what the carrier tracks it by).
+  blNumber: string | null;
+  // The voyage from ShipsGo, once live tracking has started.
+  voyage: Voyage | null;
+  // Team only: the live tracking behind the voyage.
+  liveTrack?: LiveTrack;
+  // The public tracking ID (10 hex digits; formatTrack in shared/track.ts shows it).
+  trackCode: string;
   // Every stage reached, in order; the last is where the shipment is now.
   stageLog: StageEntry[];
   demurrageRate: Rate | null;
@@ -248,6 +256,70 @@ export interface SessionLink {
 }
 
 // GET /api/auth/session, and the answer to every sign-in.
+// GET /api/track/:code, open to anyone holding the tracking ID. Progress only: never the
+// charges, rates, free days, documents, messages or the Port Exit truck and container.
+export interface Tracking {
+  // The tracking ID; empty when the shipment was found by its consignment, B/L or container number.
+  code: string;
+  consignment: string;
+  line: string;
+  stages: string[];
+  stage: string;
+  // Each stage reached, in order, with the day it began when SAS recorded it.
+  log: { stage: string; enteredOn: string | null }[];
+  status: string;
+  location: string | null;
+  startDate: string | null;
+  finishDate: string | null;
+  eta: string | null;
+  updatedAt: string;
+  // The voyage from ShipsGo, once the team has started live tracking.
+  voyage: Voyage | null;
+}
+
+// A port on the route, with its date: actual once it has happened, else the expected one.
+export interface VoyagePort {
+  name: string;
+  country: string | null;
+  date: string | null;
+  actual: boolean;
+}
+// One container event from the carrier: gate in, loaded, departed, arrived, discharged...
+export interface VoyageEvent {
+  event: string;
+  label: string;
+  actual: boolean;
+  place: string;
+  vessel: string | null;
+  at: string;
+}
+// Where the ship is and where it is going, as ShipsGo last reported it (server/shipsgo.ts).
+export interface Voyage {
+  // NEW, INPROGRESS, BOOKED, LOADED, SAILING, ARRIVED, DISCHARGED or UNTRACKED.
+  status: string;
+  carrier: string | null;
+  from: VoyagePort | null;
+  to: VoyagePort | null;
+  vessel: { name: string; imo: number | null } | null;
+  voyageNo: string | null;
+  // The ship's last known position, [longitude, latitude], while it is at sea.
+  position: [number, number] | null;
+  transshipments: number;
+  progress: number | null;
+  containers: { number: string; status: string }[];
+  events: VoyageEvent[];
+  checkedAt: string;
+}
+// Live tracking of one shipment, for the team: what was sent to ShipsGo and how it went.
+export interface LiveTrack {
+  // ShipsGo's shipment id; null until tracking has started.
+  id: number | null;
+  // What it is tracked by: the B/L number and/or the container number.
+  by: { bl: string | null; container: string | null };
+  error: string | null;
+  checkedAt: string | null;
+}
+
 export interface Session {
   role: Role | null;
   email?: string | null;

@@ -1,0 +1,221 @@
+/* Hallmark · shape: app screen · genre: modern-minimal · theme: project tokens (SAS signal red, navy, DM Sans) · v2.0.0
+ * Hallmark · pre-emit critique: P4 H5 E4 S5 R4 V5 · weakest: E, the route labels on narrow widths need a render check; signature is the 14-stop route in its four phase colours, on the sign-in rail and the tracking board · redesign: full
+ * Hallmark · dismissed: 70 (", done" is screen-reader text for a finished stage, not a success message), 41 (the dark skeleton blocks hold no text)
+ * Screen · split sign-in (public tracking pane + the sign-in card) and /t/<id>: tracking box and status board on navy (stage, due date, route), then two columns (latest update and details, the journey as a travel log) · states: loading, not found, paused (429), offline, full
+ */
+// Public tracking: the pane beside sign-in, the tracking page, and the team's tracking ID line.
+@use 'breakpoints' as *;
+
+/* ---- The sign-in page, split ---- */
+.gate-split { display: grid; grid-template-columns: minmax(0, 1fr); min-height: 100vh; min-height: 100dvh; }
+.gate-split .gate { min-height: 0; }
+@include above(60rem) {
+  .gate-split { grid-template-columns: minmax(0, 5fr) minmax(0, 6fr); }
+}
+
+.gate-track { --ph-clearance: var(--ph-clearance-on-dark); display: flex; align-items: center; justify-content: center; padding: 40px 16px 44px; background: var(--navy-deep); color: var(--on-dark); }
+.gate-track-in { width: 100%; max-width: 440px; }
+.gate-track-h { margin: 0; font-size: 30px; line-height: 1.1; font-weight: 600; letter-spacing: -0.02em; color: var(--on-dark); overflow-wrap: break-word; min-width: 0; text-wrap: balance; }
+.gate-track-p { margin: 12px 0 0; max-width: 34ch; font-size: 15px; color: var(--on-dark-2); }
+@include above(60rem) {
+  .gate-track { padding: 64px 56px; }
+  .gate-track-h { font-size: 40px; }
+}
+
+.gate-rail { display: flex; gap: 4px; height: 6px; margin-top: 40px; }
+.gate-rail span { flex: 1 1 0; min-width: 6px; background: var(--ph); border-radius: var(--radius-sm); }
+.gate-phases { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px 24px; margin: 16px 0 0; padding: 0; list-style: none; }
+.gate-phases li { display: grid; grid-template-columns: 8px minmax(0, 1fr); column-gap: 8px; }
+.gate-phases li::before { content: ''; grid-row: 1 / span 2; width: 8px; height: 8px; margin-top: 8px; background: var(--ph); border-radius: var(--radius-sm); }
+.gate-phase-name { display: block; font-size: 14px; font-weight: 500; color: var(--on-dark); }
+.gate-phase-n { display: block; font-size: 12px; color: var(--on-dark-3); }
+
+/* ---- The tracking ID form (on the dark pane and on the tracking page) ---- */
+.trk-form { margin-top: 28px; }
+.trk-form-label { display: block; margin-bottom: 8px; font-size: 13px; font-weight: 500; color: var(--ink-2); }
+.trk-form-row { display: flex; gap: 8px; }
+.trk-field { display: flex; flex: 1 1 auto; min-width: 0; height: 48px; border: 1px solid var(--control); border-radius: var(--radius); background: var(--surface); }
+.trk-field:hover { border-color: var(--ink-2); }
+.trk-field:focus-within { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
+.trk-field.is-error { border-color: var(--chg-fg); box-shadow: 0 0 0 1px var(--chg-fg); }
+.trk-field input { flex: 1 1 auto; min-width: 0; padding: 0 16px; border: 0; background: none; font-family: var(--mono); font-size: 16px; letter-spacing: 0.04em; color: var(--ink); }
+.trk-field input::placeholder { color: var(--faint); }
+.trk-field input:focus, .trk-field input:focus-visible { outline: none; }
+.trk-form-err { margin: 8px 0 0; font-size: 13px; color: var(--chg-fg); }
+
+.trk-go { flex: 0 0 auto; height: 48px; padding: 0 24px; border: 0; border-radius: var(--radius); background: var(--accent); color: var(--on-dark); font-size: 15px; font-weight: 600; cursor: pointer; transition: background-color 120ms ease; }
+.trk-go:hover { background: var(--accent-hover); }
+.trk-go:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.trk-go:active { transform: translateY(1px); }
+.trk-go:disabled { background: var(--track); color: var(--ink-2); cursor: not-allowed; }
+
+.trk-dark .trk-form-label { color: var(--on-dark-2); }
+.trk-dark .trk-field { border-color: var(--rule-dark); background: var(--field-dark); color: var(--on-dark); }
+.trk-dark .trk-field:hover { border-color: var(--on-dark-3); }
+.trk-dark .trk-field:focus-within { border-color: var(--on-dark); box-shadow: 0 0 0 1px var(--on-dark); }
+.trk-dark .trk-field.is-error { border-color: var(--err-on-dark); box-shadow: 0 0 0 1px var(--err-on-dark); }
+.trk-dark .trk-field input { color: var(--on-dark); }
+.trk-dark .trk-field input::placeholder { color: var(--on-dark-3); }
+.trk-dark .trk-go:focus-visible { outline-color: var(--on-dark); }
+.trk-dark .trk-form-err { color: var(--err-on-dark); }
+
+/* ---- The tracking page ---- */
+// One container: every band's content sits in the same 1120px column, the gutters grow past it.
+.trk { --trk-gut: max(16px, calc((100% - 1120px) / 2)); min-height: 100vh; min-height: 100dvh; background: var(--paper); }
+.trk-bar { display: flex; align-items: center; gap: 12px; height: 56px; padding: 0 var(--trk-gut); background: var(--surface); border-bottom: 1px solid var(--rule); }
+.trk-brand { display: inline-flex; align-items: center; gap: 8px; min-height: 44px; font-size: 14px; font-weight: 500; color: var(--ink); text-decoration: none; }
+.trk-brand:hover { color: var(--ink); }
+.trk-brand b { font-weight: 700; }
+.trk-brand img { width: 22px; height: 22px; object-fit: contain; }
+.trk-brand:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.trk-bar-ctx { font-size: 13px; color: var(--muted); }
+.trk-signin { display: inline-flex; align-items: center; height: 36px; margin-left: auto; padding: 0 16px; border: 1px solid var(--control); border-radius: var(--radius); font-size: 13px; font-weight: 600; color: var(--ink); text-decoration: none; transition: background-color 120ms ease; }
+.trk-signin:hover { background: var(--sunk); color: var(--ink); }
+.trk-signin:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.trk-signin:active { transform: translateY(1px); }
+@include below(480px) { .trk-bar-ctx { display: none; } }
+
+// On navy, Port & customs (navy) lifts to its light slate, as on the sign-in pane.
+.trk-dark { --ph-clearance: var(--ph-clearance-on-dark); }
+
+/* The tracking box, across the top on the pane's navy, holding the ID on show. */
+.trk-search { padding: 20px var(--trk-gut) 24px; background: var(--navy-deep); }
+.trk-search-in { max-width: 640px; }
+.trk-search .trk-form { margin-top: 0; }
+
+/* The status board: the same navy, under a hairline. Where it stands on the left, when it is due
+ * on the right, and the route across the foot. */
+.trk-board { padding: 28px var(--trk-gut) 32px; background: var(--navy-deep); border-top: 1px solid var(--rule-dark); color: var(--on-dark); }
+.trk-board-in { display: flex; flex-wrap: wrap; align-items: flex-end; justify-content: space-between; gap: 20px 48px; }
+.trk-board-main { display: grid; gap: 12px; flex: 1 1 320px; min-width: 0; }
+.trk-head-top { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; }
+.trk-consignment { margin: 0; font-family: var(--mono); font-size: 16px; font-weight: 500; line-height: 1.3; letter-spacing: 0.02em; color: var(--on-dark-2); overflow-wrap: anywhere; min-width: 0; }
+.trk-phase-chip { gap: 8px; border: 1px solid var(--rule-dark); background: none; color: var(--on-dark); }
+.trk-phase-chip::before { content: ''; width: 8px; height: 8px; background: var(--ph); border-radius: var(--radius-sm); }
+.trk-now { display: flex; flex-direction: column; gap: 4px; margin: 0; }
+.trk-now-name { font-size: 32px; font-weight: 600; line-height: 1.15; letter-spacing: -0.01em; color: var(--on-dark); overflow-wrap: break-word; min-width: 0; text-wrap: balance; }
+.trk-now-n { font-size: 14px; color: var(--on-dark-2); }
+.trk-due { flex: 0 0 auto; margin: 0; text-align: right; }
+.trk-due dt { font-size: 13px; color: var(--on-dark-2); }
+.trk-due dd { margin: 4px 0 0; font-size: 24px; font-weight: 600; line-height: 1.2; color: var(--on-dark); }
+.trk-dark .trk-late { color: var(--err-on-dark); }
+.trk-dark .trk-none { font-weight: 400; color: var(--on-dark-3); }
+@include below(40rem) {
+  .trk-now-name { font-size: 28px; }
+  .trk-due { text-align: left; }
+}
+
+/* The route: fourteen stops in their phase colours, the current one lit in the signal red. */
+.trk-route { display: flex; gap: 8px; margin-top: 28px; }
+.trk-route-ph { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; flex-basis: 0; min-width: 0; }
+.trk-route-segs { display: flex; gap: 4px; }
+.trk-route-segs span { flex: 1 1 0; height: 8px; background: var(--rule-dark); border-radius: var(--radius-sm); }
+.trk-route-segs .is-done { background: var(--ph); }
+.trk-route-segs .is-now { background: var(--accent); box-shadow: 0 0 0 2px var(--navy-deep), 0 0 0 4px var(--accent); }
+.trk-route-label { font-size: 12px; line-height: 1.3; color: var(--on-dark-3); }
+.trk-route-ph.is-done .trk-route-label { color: var(--on-dark-2); }
+.trk-route-ph.is-now .trk-route-label { font-weight: 600; color: var(--on-dark); }
+// On a phone a one-stop phase is a few pixels wide: only the current phase is named.
+@include below(48rem) {
+  .trk-route-ph:not(.is-now) .trk-route-label { visibility: hidden; }
+  .trk-route-label { white-space: nowrap; }
+  .trk-route-ph:last-child .trk-route-label { justify-self: end; }
+}
+
+/* Below the board: two columns on the paper. */
+.trk-wrap { padding: 32px var(--trk-gut) 64px; }
+.trk-head, .trk-journey, .trk-problem, .trk-skel { padding: 28px; background: var(--surface); border: 1px solid var(--rule); border-radius: var(--radius); }
+@include below(480px) { .trk-head, .trk-journey, .trk-problem, .trk-skel { padding: 20px; } }
+.trk-cols { display: grid; grid-template-columns: minmax(0, 1fr); align-items: start; gap: 20px; }
+@include above(60rem) {
+  .trk-cols { grid-template-columns: minmax(0, 5fr) minmax(0, 7fr); gap: 24px; }
+  .trk-cols > .trk-head { position: sticky; top: 24px; }
+}
+
+// The latest word from SAS leads the left column; the details run under it as a ledger.
+.trk-update { margin: 0 0 20px; padding-bottom: 24px; border-bottom: 1px solid var(--rule-soft); }
+.trk-update figcaption { font-size: 13px; color: var(--muted); }
+.trk-update blockquote { margin: 8px 0 0; }
+.trk-update blockquote p { margin: 0; font-size: 19px; font-weight: 500; line-height: 1.45; color: var(--ink); overflow-wrap: break-word; }
+.trk-update-when { margin: 12px 0 0; font-size: 13px; color: var(--muted); }
+// The details as a ledger: the shipping line across, cargo location and arrival side by side.
+.trk-facts { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px 24px; margin: 0; }
+.trk-facts > div { min-width: 0; }
+.trk-facts > div:first-child { grid-column: 1 / -1; padding-bottom: 16px; border-bottom: 1px solid var(--rule-soft); }
+@include below(360px) { .trk-facts { grid-template-columns: minmax(0, 1fr); } }
+.trk-facts dt { font-size: 13px; color: var(--muted); }
+.trk-facts dd { margin: 4px 0 0; font-size: 16px; font-weight: 500; color: var(--ink); overflow-wrap: anywhere; }
+.trk-none { font-weight: 400; color: var(--faint); }
+.trk-late { color: var(--chg-fg); }
+
+// The right column: the ship (once live tracking has started), then the journey.
+.trk-right { display: grid; gap: 20px; min-width: 0; }
+@include above(60rem) { .trk-right { gap: 24px; } }
+.trk-voyage { --pad: 28px; padding: var(--pad); background: var(--surface); border: 1px solid var(--rule); border-radius: var(--radius); }
+.trk-voyage h2 { margin: 0 0 12px; font-size: 19px; font-weight: 600; color: var(--ink); text-wrap: balance; }
+// The map runs to the card's edges, a plate between hairlines rather than a box in the box.
+.trk-voyage .vy-map { margin-inline: calc(var(--pad) * -1); border-inline: 0; border-radius: 0; }
+.trk-voyage .vy-map figcaption { padding-inline: var(--pad); }
+@include below(480px) { .trk-voyage { --pad: 20px; } }
+
+/* The journey, as a travel log: the day each stage began on the left, then one line from stage 1
+ * to 14 that takes each phase's colour as far as the shipment has travelled. */
+.trk-journey { --day: 120px; }
+@include below(480px) { .trk-journey { --day: 84px; } }
+.trk-journey-top { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 12px; }
+.trk-journey h2 { margin: 0; font-size: 19px; font-weight: 600; color: var(--ink); text-wrap: balance; }
+.trk-phases { margin: 20px 0 0; padding: 0; list-style: none; }
+.trk-phase-h { position: relative; display: flex; align-items: center; height: 36px; margin: 0; padding-left: calc(var(--day) + 48px); font-size: 13px; font-weight: 600; color: var(--ink-2); }
+.trk-phase-h::before { content: ''; position: absolute; z-index: 1; left: calc(var(--day) + 20px); top: 14px; width: 8px; height: 8px; background: var(--ph); border-radius: var(--radius-sm); box-shadow: 0 0 0 4px var(--surface); }
+.trk-phase-h::after { content: ''; position: absolute; left: calc(var(--day) + 23px); top: 0; bottom: 0; width: 2px; background: var(--rule); }
+.trk-phase:first-child .trk-phase-h::after { top: 50%; }
+.trk-phase.is-done .trk-phase-h::after, .trk-phase.is-now .trk-phase-h::after { background: var(--ph); }
+.trk-phase.is-next .trk-phase-h { color: var(--muted); }
+
+.trk-stages { display: grid; margin: 0; padding: 0; list-style: none; }
+.trk-stage { position: relative; display: grid; grid-template-columns: var(--day) 24px minmax(0, 1fr); align-items: start; gap: 12px; padding: 8px 0; }
+.trk-stage::after { content: ''; position: absolute; left: calc(var(--day) + 23px); top: 32px; bottom: -8px; width: 2px; background: var(--rule); }
+.trk-phase:last-child .trk-stage:last-child::after { display: none; }
+.trk-stage.is-done::after { background: var(--ph); }
+.trk-stage-day { padding-top: 4px; font-size: 13px; line-height: 16px; text-align: right; color: var(--muted); }
+.trk-stage.is-now .trk-stage-day { font-weight: 600; color: var(--accent); }
+.trk-mark { position: relative; z-index: 1; display: grid; place-items: center; width: 24px; height: 24px; border: 2px solid var(--control); border-radius: 50%; background: var(--surface); font-size: 11px; font-weight: 600; color: var(--muted); }
+.trk-stage.is-done .trk-mark { border-color: var(--ph); background: var(--ph); color: var(--on-dark); }
+.trk-stage.is-now .trk-mark { border-color: var(--accent); color: var(--accent); box-shadow: 0 0 0 4px var(--selected-row); }
+.trk-stage-name { font-size: 15px; line-height: 24px; color: var(--ink-body); min-width: 0; }
+.trk-stage.is-now .trk-stage-name { font-weight: 600; color: var(--ink); }
+.trk-stage.is-next .trk-stage-name { color: var(--muted); }
+
+.trk-code { padding: 0 8px; line-height: 1.6; background: var(--sunk); border-radius: var(--radius-sm); font-family: var(--mono); font-size: 13px; color: var(--ink); white-space: nowrap; }
+
+.trk-problem { max-width: 640px; }
+.trk-problem h1 { margin: 0; font-size: 23px; font-weight: 600; line-height: 1.25; text-wrap: balance; }
+.trk-problem-p { margin: 8px 0 0; font-size: 16px; color: var(--ink-2); }
+.trk-problem > .trk-go { margin-top: 20px; }
+
+/* Loading: the shape of what is coming, on the board and in both columns. */
+.trk-skel { display: grid; gap: 16px; }
+.sk { display: block; background: var(--sunk); border-radius: var(--radius); animation: trk-pulse 1.4s ease-in-out infinite; }
+.trk-dark .sk { background: var(--rule-dark); }
+.sk-h { width: 46%; height: 36px; }
+.sk-l { width: 30%; height: 20px; }
+.sk-bar { height: 8px; margin-top: 28px; }
+.sk-f { height: 40px; }
+.sk-block { height: 72px; }
+.sk-row { height: 28px; }
+@keyframes trk-pulse { 50% { opacity: 0.55; } }
+
+/* The team's tracking ID line, in the shipment editor. */
+.trk-idline { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; margin-top: 8px; font-size: 12px; }
+.trk-idline-label { color: var(--muted); }
+.trk-idline-acts { display: inline-flex; flex-wrap: wrap; gap: 4px; }
+.trk-idbtn { display: inline-flex; align-items: center; gap: 4px; height: 28px; padding: 0 8px; border: 1px solid var(--rule); border-radius: var(--radius); background: var(--surface); font-size: 12px; font-weight: 500; color: var(--ink-2); text-decoration: none; white-space: nowrap; cursor: pointer; transition: background-color 120ms ease; }
+.trk-idbtn:hover { background: var(--sunk); color: var(--ink); }
+.trk-idbtn:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.trk-idbtn:active { transform: translateY(1px); }
+.trk-idbtn:disabled { color: var(--faint); cursor: not-allowed; }
+
+@include reduced-motion {
+  .sk { animation: none; }
+  .trk-go, .trk-signin, .trk-idbtn { transition: none; }
+}

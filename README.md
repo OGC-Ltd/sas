@@ -53,6 +53,10 @@ Charges are of two kinds: taxes and duties, and shipping line charges. Documents
 
 By the kind of person: client people get an email when a shipment is added, moves to a new stage, changes cargo location or finishes; team members get one when a finish date is 3 days off. Both get one for every other change to a shipment (status, dates, charges, rates, free days, Port Exit details, documents added, moved or removed), when free days end (the last free day is today or tomorrow, and again once they are used up), and once a day from 07:00 while a shipment's current stage is past its free days, with the demurrage and storage so far. A team member is not emailed their own changes. Saves by the same person fold into one notice while it waits, so typing in the editor sends one email. Notices wait a minute and go out as one email per person, so an upload sends one summary. Each person's emails can be turned off: **Updates** next to a client person under Client access, **Alerts** next to a team member under Team.
 
+## Public tracking
+
+Every shipment has a tracking ID, `SAS-XXXXX-XXXXX` (10 random hex digits, `items.track_code`; a trigger gives each new shipment one, however it is added). The team copies it, or its link, from the top of the shipment editor. Anyone with it enters it beside sign-in on the main page, or opens `/t/<id>`, and sees that shipment's progress without signing in: the consignment number, shipping line, the 14 stages with the day each began, the status update, cargo location, ETA and finish date. Never the charges, rates, free days, documents, messages or the Port Exit truck and container. A deleted shipment stops answering at once. Thirty IDs that match nothing from one address pause tracking there for 15 minutes.
+
 ## Who sees what
 
 | | SAS team | RAI |
@@ -142,6 +146,7 @@ All settings are environment variables. In Docker they come from `.env` (see [`.
 | `TRUST_PROXY` | off (`1` in Docker) | Proxy hops to trust for the client’s IP, so sign-in limits count each client separately |
 | `MAIL_TRAP` | — | Mailtrap sending token. Turns on team sign-in by email, the note to someone added to the team, and emailing a client's link and code |
 | `FX_KEY` | — | ExchangeRate-API key. The server fetches the USD, KES and TZS rates against the US dollar once every two days, keeps them in the database (a failed fetch keeps the last ones) and sends them to the pages as `fx`. Without it there are no rates |
+| `SHIPSGO_TOKEN` | — | ShipsGo API token, for live tracking. In a shipment the team presses **Start live tracking**: the shipment is registered with ShipsGo by its B/L number and container number (the Port Exit container, or the consignment number when it is a container number), which costs one ShipsGo credit. The server then reads each voyage under way again every 3 hours (free) and shows the vessel, ports, ETA, the ship on a map and the container events to the team, RAI and the public tracking page (`server/shipsgo.ts`). Without it live tracking is off |
 | `MAIL_FROM_EMAIL` | `no-reply@sas.raioperations.com` | Sender address; must be on `sas.raioperations.com`, the domain verified in Mailtrap (the token only works for it) |
 
 ## Client access
@@ -170,6 +175,7 @@ A JSON API under `/api`. Everything except health and sign-in needs the session 
 | Method | Path | Who | Does |
 | --- | --- | --- | --- |
 | `GET` | `/api/health` | anyone | Liveness check |
+| `GET` | `/api/track/:id` | anyone | One shipment's progress by its tracking ID, no sign-in (see [Public tracking](#public-tracking)) |
 | `GET` | `/api/auth/session` | anyone | Current session, if any |
 | `POST` | `/api/auth/login` | anyone | Sign in with `{ code }`: a team member's or client person's own code, a client's shared code, or the backup code. `{ token, code }` checks the code against one full client link |
 | `POST` | `/api/auth/email/start` | anyone | Email a new team code to `{ email }` if it is on the team list; the old one stops working (same answer either way) |

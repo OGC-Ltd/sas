@@ -50,6 +50,16 @@
   --ph-clearance: #232331;
   --ph-exit: #13935F;
 
+  /* The public tracking pane beside sign-in: type and fields on --navy-deep. Port & customs
+   * is navy, so on that ground its phase colour lifts to a light slate. */
+  --on-dark: #FFFFFF;
+  --on-dark-2: #C9CCD4;
+  --on-dark-3: #9196A3;
+  --rule-dark: #33363F;
+  --field-dark: #1D1F25;
+  --err-on-dark: #FF9C9C;
+  --ph-clearance-on-dark: #C3C7D1;
+
   /* Corners: slight, two steps. */
   --radius: 4px;
   --radius-sm: 2px;

@@ -1,6 +1,8 @@
 // Element defaults and small utility classes.
 
 * { box-sizing: border-box; }
+// Nothing may push the page sideways; clip (not hidden) keeps sticky headers working.
+html, body { overflow-x: clip; }
 body { margin: 0; background: var(--paper); color: var(--ink); font-family: var(--sans); font-size: 14px; line-height: 1.5; }
 a { color: var(--accent); }
 a:hover { color: var(--accent-hover); }

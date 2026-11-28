@@ -1,4 +1,4 @@
-import { StrictMode, useState } from 'react';
+import { StrictMode, useEffect, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { QueryClient, QueryClientProvider, useQueryClient } from '@tanstack/react-query';
 import { useReview, useSession, useLiveUpdates, sessionKey, isSignedOut } from './api';
@@ -6,6 +6,8 @@ import { Loading, LoadFailed } from './ui';
 import { Gate } from './Gate';
 import Client from './Client';
 import Admin from './Admin';
+import { TrackPage, trackPath } from './Track';
+import { trackRef } from '../../shared/track';
 import './styles/main.scss';
 import type { Session } from '../../shared/api';
 
@@ -22,6 +24,17 @@ function linkToken(pathname: string) {
   const m = /^\/c\/([A-Za-z0-9]{8,64})\/?$/.exec(pathname);
   return m ? m[1] : null;
 }
+// /t/SAS-XXXXX-XXXXX: a shipment's public tracking page, open without signing in. Also
+// /t/<consignment, B/L or container number>, which the server looks up.
+function trackCodeOf(pathname: string) {
+  const m = /^\/t\/([^/]+)\/?$/.exec(pathname);
+  if (!m) return null;
+  try {
+    return trackRef(decodeURIComponent(m[1]));
+  } catch {
+    return null;
+  }
+}
 
 function Review() {
   const q = useReview();
@@ -31,7 +44,27 @@ function Review() {
   return q.data.role === 'admin' ? <Admin data={q.data} /> : <Client data={q.data} />;
 }
 
-function App() {
+// Public tracking comes before any sign-in. Moving between it and the main page is a real
+// history entry, so Back returns to where the visitor was.
+function Root() {
+  const [path, setPath] = useState(() => window.location.pathname);
+  useEffect(() => {
+    const back = () => setPath(window.location.pathname);
+    window.addEventListener('popstate', back);
+    return () => window.removeEventListener('popstate', back);
+  }, []);
+  const nav = (to: string) => {
+    if (window.location.pathname !== to) window.history.pushState(null, '', to);
+    window.scrollTo(0, 0);
+    setPath(to);
+  };
+  const track = (code: string) => nav(trackPath(code));
+  const code = trackCodeOf(path);
+  if (code) return <TrackPage code={code} onTrack={track} onHome={() => nav('/')} />;
+  return <App key={path} onTrack={track} />;
+}
+
+function App({ onTrack }: { onTrack: (code: string) => void }) {
   const qc = useQueryClient();
   const [token] = useState(() => {
     const t = linkToken(window.location.pathname);
@@ -48,7 +81,7 @@ function App() {
   if (!s.role || otherLink) {
     const path = window.location.pathname;
     const tab = token || path === CLIENT ? 'client' : path === SIGNIN ? 'team' : lastWho();
-    return <Gate key={tab} token={token} tab={tab} notice={s.role ? null : s.ended}
+    return <Gate key={tab} token={token} tab={tab} notice={s.role ? null : s.ended} onTrack={onTrack}
       onEnter={(next: Session) => qc.setQueryData<Session>(sessionKey, next)} />;
   }
   remember(s.role === 'client' ? 'client' : 'team');
@@ -61,7 +94,7 @@ const qc = new QueryClient({ defaultOptions: { queries: { refetchOnWindowFocus: 
 createRoot(document.getElementById('root')!).render(
   <StrictMode>
     <QueryClientProvider client={qc}>
-      <App />
+      <Root />
     </QueryClientProvider>
   </StrictMode>
 );
