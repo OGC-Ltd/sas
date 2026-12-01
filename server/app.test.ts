@@ -41,7 +41,7 @@ type Answer = Omit<Required<Snapshot>, 'role' | 'items' | 'chat'> & {
 // What the fake Mailtrap received.
 type Sent = { to: { email: string }[]; subject: string; text: string; html: string };
 // The fake ShipsGo the app talks to; a test sets what it answers.
-let shipsgo: (u: string, init?: RequestInit) => Promise<Response> = async () => new Response('{}', { status: 500 });
+let ship24: (u: string, init?: RequestInit) => Promise<Response> = async () => new Response('{}', { status: 500 });
 const get = (d: DatabaseSync, sql: string, ...params: (string | number | null)[]) => d.prepare(sql).get(...params) as Row;
 const rows = (d: DatabaseSync, sql: string, ...params: (string | number | null)[]) => d.prepare(sql).all(...params) as Row[];
 
@@ -52,7 +52,7 @@ before(async () => {
   ins.run(pid, 1, 'Maersk', 'MSKU0000001', 'Loaded', STAGES[0], 8);
   ins.run(pid, 2, 'MSC', 'MSCU0000002', 'At sea', STAGES[3], 31);
   link = createClientLink(db, pid, { label: 'RAI' });
-  const app = createApp(db, { chargesHour: 0, shipsgoToken: 'sg-test-token', shipsgoFetch: (u, init) => shipsgo(String(u), init) });
+  const app = createApp(db, { chargesHour: 0, ship24Key: 's24-test-key', ship24Fetch: (u, init) => ship24(String(u), init) });
   sendQueuedMail = app.locals.sendQueuedMail;
   server = app.listen(0);
   await new Promise((r) => server.once('listening', r));
@@ -1290,92 +1290,130 @@ test('public tracking: IDs that match nothing pause the address after 30 tries',
   }
 });
 
-test('live tracking: started once by B/L and container (one ShipsGo credit), then read again for free', async () => {
-  const calls: { method: string; path: string; token: string | null; body: Row | null }[] = [];
-  let answerCreate = () => new Response(JSON.stringify({ message: 'SUCCESS', shipment: { id: 77 } }), { status: 200 });
-  const loc = (name: string, country: string) => ({ code: 'X', name, timezone: 'UTC', country: { code: 'X', name: country } });
-  shipsgo = async (u, init) => {
-    const path = u.replace('https://api.shipsgo.com/v2', '');
-    calls.push({ method: init?.method || 'GET', path, token: new Headers(init?.headers).get('X-Shipsgo-User-Token'), body: init?.body ? JSON.parse(String(init.body)) : null });
-    if (path === '/ocean/shipments') return answerCreate();
-    if (path === '/ocean/shipments/77') {
-      return new Response(JSON.stringify({ message: 'SUCCESS', shipment: {
-        id: 77, status: 'SAILING', carrier: { scac: 'MSCU', name: 'MSC' },
-        route: { port_of_loading: { location: loc('Shanghai', 'China'), date_of_loading: '2026-11-02T10:00:00Z' }, ts_count: 1,
-          port_of_discharge: { location: loc('Dar es Salaam', 'Tanzania'), date_of_discharge: '2026-12-10T08:00:00Z', date_of_discharge_predicted: '2026-12-12T08:00:00Z' },
-          transit_percentage: 64 },
-        containers: [{ number: 'MSCU7654321', status: 'SAILING', movements: [
-          { event: 'LOAD', status: 'ACT', location: loc('Shanghai', 'China'), vessel: { name: 'MSC AURORA', imo: 9123456 }, voyage: 'FA548W', timestamp: '2026-11-02T10:00:00Z' },
-          { event: 'DISC', status: 'EST', location: loc('Dar es Salaam', 'Tanzania'), vessel: { name: 'MSC AURORA', imo: 9123456 }, voyage: 'FA548W', timestamp: '2026-12-10T08:00:00Z' }
-        ] }]
-      } }), { status: 200 });
-    }
-    if (path === '/ocean/shipments/77/geojson') {
-      return new Response(JSON.stringify({ message: 'SUCCESS', geojson: { type: 'FeatureCollection', features: [
-        { type: 'Feature', geometry: { type: 'LineString', coordinates: [[121, 31], [60, 5], [39.3, -6.8]] },
-          properties: { status: 'CURRENT', vessel: { name: 'MSC AURORA', imo: 9123456 }, voyage: 'FA548W', current: { index: 1, coordinates: [60.5, 4.2] } } }
-      ] } }), { status: 200 });
-    }
+test('public tracking: a container or B/L number on no shipment is looked up with the carrier through Ship24', async () => {
+  const sent: Row[] = [];
+  let events: Row[] = [{ status: 'Discharged', occurrenceDatetime: '2026-11-20T09:00:00', location: 'Dar es Salaam, TZ', courierCode: 'maersk', statusMilestone: 'available_for_pickup', order: 1 }];
+  ship24 = async (u, init) => {
+    sent.push({ path: u.replace('https://api.ship24.com/public/v1', ''), body: init?.body ? JSON.parse(String(init.body)) : null });
+    return new Response(JSON.stringify({ data: { trackings: [{
+      shipment: { statusMilestone: events.length ? 'available_for_pickup' : null, originCountryCode: 'CN', destinationCountryCode: 'TZ', delivery: {} },
+      events, statistics: { timestamps: {} }
+    }] } }), { status: 201 });
+  };
+  const anyone = browser();
+  const r = await anyone('/track/mrku-555 5555');
+  assert.equal(r.status, 200, JSON.stringify(r.body));
+  const t = r.body as unknown as Row;
+  assert.equal(t.kind, 'carrier');
+  assert.equal(t.number, 'MRKU5555555');
+  assert.equal(t.voyage.status, 'ARRIVED');
+  assert.equal(t.voyage.carrier, 'Maersk');
+  // Sent by the number alone, with the carrier its prefix names.
+  assert.deepEqual(sent, [{ path: '/tracking/search', body: { trackingNumber: 'MRKU5555555', courierCode: ['maersk'] } }]);
+  // Asked again within half an hour: the same answer, no second call.
+  assert.equal((await anyone('/track/MRKU5555555')).status, 200);
+  assert.equal(sent.length, 1);
+
+  // The carrier has nothing for it: no match, as before.
+  events = [];
+  const none = await anyone('/track/HLCUSHA2601234');
+  assert.equal(none.status, 404);
+  assert.equal(none.body.error, 'carrier_not_found');
+  assert.equal(sent.length, 2);
+  // A SAS tracking ID that matches nothing, or a word, never goes to Ship24.
+  assert.equal((await anyone('/track/SAS-00000-00000')).status, 404);
+  assert.equal((await anyone('/track/hello')).status, 404);
+  assert.equal(sent.length, 2);
+});
+
+test('live tracking: looked up with Ship24 by the container number, only when the team asks', async () => {
+  const calls: { method: string; path: string; auth: string | null; body: Row | null }[] = [];
+  const tracking = {
+    shipment: { statusMilestone: 'in_transit', originCountryCode: 'CN', destinationCountryCode: 'TZ', delivery: { estimatedDeliveryDate: '2026-12-12T08:00:00Z' } },
+    // Newest first, as Ship24 sends them.
+    events: [
+      { status: 'VESSEL DEPARTURE', occurrenceDatetime: '2026-11-03T06:00:00', location: 'Shanghai, CN', courierCode: 'maersk', statusMilestone: 'in_transit', statusCode: 'transit_origin_country_departure', order: 2 },
+      { status: 'Gate in', occurrenceDatetime: '2026-10-31T08:00:00', location: 'Shanghai, CN', courierCode: 'maersk', statusMilestone: 'info_received', statusCode: null, order: 1 }
+    ],
+    statistics: { timestamps: { inTransitDatetime: '2026-11-03T06:00:00', deliveredDatetime: null } }
+  };
+  let answer = () => new Response(JSON.stringify({ data: { trackings: [tracking] } }), { status: 201 });
+  ship24 = async (u, init) => {
+    const path = u.replace('https://api.ship24.com/public/v1', '');
+    calls.push({ method: init?.method || 'GET', path, auth: new Headers(init?.headers).get('Authorization'), body: init?.body ? JSON.parse(String(init.body)) : null });
+    if (path === '/tracking/search') return answer();
     return new Response('{}', { status: 404 });
   };
   const a = await signIn(ADMIN);
-  const r = await a('/p/items', 'POST', { site: 'MSC (Mediterranean Shipping Company)', title: 'MSCU7654321', blNumber: 'medu ab123456', stage: STAGES[0] });
+  const r = await a('/p/items', 'POST', { site: 'Maersk', title: 'MSKU7654321', blNumber: 'maeu 260123456', stage: STAGES[0] });
   assert.equal(r.status, 200, JSON.stringify(r.body));
-  let it = (await a('/p')).body.items.find((i) => i.title === 'MSCU7654321')!;
-  assert.equal(it.blNumber, 'MEDUAB123456');
+  let it = (await a('/p')).body.items.find((i) => i.title === 'MSKU7654321')!;
+  assert.equal(it.blNumber, 'MAEU260123456');
   assert.equal(it.voyage, null);
-  assert.deepEqual(it.liveTrack, { id: null, by: { bl: 'MEDUAB123456', container: 'MSCU7654321' }, error: null, checkedAt: null });
+  assert.deepEqual(it.liveTrack, { by: { bl: 'MAEU260123456', container: 'MSKU7654321' }, courier: 'maersk', error: null, checkedAt: null });
+  // Nothing is asked until the team presses the button.
+  assert.equal(calls.length, 0);
   // A B/L number is letters and digits.
   assert.equal((await a(`/p/items/${it.no}`, 'PATCH', { site: it.site, title: it.title, stage: it.stage, blNumber: 'B/L #12' })).status, 400);
 
-  // Started: one create, with the carrier the line maps to, then the voyage read back.
-  const started = await a(`/p/items/${it.no}/live`, 'POST');
-  assert.equal(started.status, 200, JSON.stringify(started.body));
-  const creates = () => calls.filter((c) => c.method === 'POST');
-  assert.equal(creates().length, 1);
-  assert.deepEqual(creates()[0].body, { reference: `SAS-${it.trackCode.slice(0, 5)}-${it.trackCode.slice(5)}`, carrier: 'MSCU', booking_number: 'MEDUAB123456', container_number: 'MSCU7654321' });
-  assert.ok(calls.every((c) => c.token === 'sg-test-token'));
-  it = item(started.body, it.no);
-  assert.equal(it.liveTrack.id, 77);
+  // Looked up: one search, by the container number with Maersk's Ship24 code; nothing registered.
+  const looked = await a(`/p/items/${it.no}/live`, 'POST');
+  assert.equal(looked.status, 200, JSON.stringify(looked.body));
+  assert.equal(calls.length, 1);
+  assert.deepEqual(calls[0], { method: 'POST', path: '/tracking/search', auth: 'Bearer s24-test-key', body: { trackingNumber: 'MSKU7654321', courierCode: ['maersk'] } });
+  it = item(looked.body, it.no);
+  assert.ok(it.liveTrack.checkedAt);
   const v = it.voyage!;
-  assert.equal(v.status, 'SAILING');
-  assert.deepEqual(v.vessel, { name: 'MSC AURORA', imo: 9123456 });
-  assert.equal(v.voyageNo, 'FA548W');
-  assert.deepEqual(v.position, [60.5, 4.2]);
-  assert.deepEqual(v.from, { name: 'Shanghai', country: 'China', date: '2026-11-02T10:00:00Z', actual: true });
-  // Not discharged yet: the predicted day.
-  assert.deepEqual(v.to, { name: 'Dar es Salaam', country: 'Tanzania', date: '2026-12-12T08:00:00Z', actual: false });
-  assert.deepEqual(v.events.map((e) => [e.label, e.actual]), [['Loaded on the vessel', true], ['Discharged from the vessel', false]]);
-  assert.match(it.history[0].action, /Started live tracking/);
+  assert.equal(v.status, 'IN_TRANSIT');
+  assert.equal(v.carrier, 'Maersk');
+  assert.equal(v.vessel, null);
+  assert.equal(v.position, null);
+  assert.deepEqual(v.from, { name: 'Shanghai, CN', country: 'China', date: '2026-11-03T06:00:00', actual: true });
+  // Not delivered yet: the destination country and the estimated day.
+  assert.deepEqual(v.to, { name: 'Tanzania', country: null, date: '2026-12-12T08:00:00Z', actual: false });
+  // Oldest first, capitals made a sentence.
+  assert.deepEqual(v.events.map((e) => [e.label, e.place]), [['Gate in', 'Shanghai, CN'], ['Vessel departure', 'Shanghai, CN']]);
+  assert.match(it.history[0].action, /Looked up with Ship24/);
 
-  // Asking again reads the voyage only: no second credit.
+  // Each press is one more lookup.
   assert.equal((await a(`/p/items/${it.no}/live`, 'POST')).status, 200);
-  assert.equal(creates().length, 1);
+  assert.equal(calls.length, 2);
 
-  // The public page has the voyage, without container numbers.
+  // The public page has the results, without the B/L number, and never asks Ship24 itself.
   const t = await browser()(`/track/${it.trackCode}`);
   const pub = (t.body as unknown as { voyage: Row }).voyage;
-  assert.equal(pub.vessel.name, 'MSC AURORA');
-  assert.deepEqual(pub.containers, []);
-  assert.ok(!JSON.stringify(t.body).includes('MEDUAB123456'));
+  assert.equal(pub.status, 'IN_TRANSIT');
+  assert.ok(!JSON.stringify(t.body).includes('MAEU260123456'));
+  assert.equal(calls.length, 2);
 
-  // A new B/L number stops the old tracking; it is started again by hand.
-  const moved = await a(`/p/items/${it.no}`, 'PATCH', { site: it.site, title: it.title, stage: it.stage, blNumber: 'MEDUAB999999' });
+  // A number the carrier does not know: said as such.
+  answer = () => new Response(JSON.stringify({ data: { trackings: [{ shipment: { statusMilestone: null }, events: [], statistics: { timestamps: {} } }] } }), { status: 201 });
+  const unknown = await a(`/p/items/${it.no}/live`, 'POST');
+  assert.equal(item(unknown.body, it.no).voyage!.status, 'UNTRACKED');
+
+  // Results belong to the number: a new B/L keeps them (the container is looked up), a new container clears them.
+  const newBl = await a(`/p/items/${it.no}`, 'PATCH', { site: it.site, title: it.title, stage: it.stage, blNumber: 'MAEU260999999' });
+  assert.equal(newBl.status, 200, JSON.stringify(newBl.body));
+  assert.ok(item(newBl.body, it.no).voyage);
+  const moved = await a(`/p/items/${it.no}`, 'PATCH', { site: it.site, title: 'MSKU1111111', stage: it.stage, blNumber: 'MAEU260999999' });
   assert.equal(moved.status, 200, JSON.stringify(moved.body));
-  assert.equal(item(moved.body, it.no).liveTrack.id, null);
   assert.equal(item(moved.body, it.no).voyage, null);
+  assert.equal(item(moved.body, it.no).liveTrack.checkedAt, null);
 
-  // No credits left: said plainly, nothing saved.
-  answerCreate = () => new Response(JSON.stringify({ message: 'NOT_ENOUGH_CREDITS' }), { status: 402 });
+  // The plan has no lookups left: said plainly and kept on the shipment; nothing else saved.
+  answer = () => new Response(JSON.stringify({ errors: [{ code: 'quota_limit_reached', message: 'Quota reached' }], data: null }), { status: 403 });
   const broke = await a(`/p/items/${it.no}/live`, 'POST');
   assert.equal(broke.status, 402);
-  assert.match(broke.body.message, /no credits left/);
-  assert.equal(get(db, 'SELECT sg_id FROM items WHERE title = ?', 'MSCU7654321').sg_id, null);
+  assert.match(broke.body.message, /no lookups left/);
+  const after = (await a('/p')).body.items.find((i) => i.title === 'MSKU1111111')!;
+  assert.match(after.liveTrack.error!, /no lookups left/);
+  assert.equal(after.voyage, null);
 
-  // Nothing to track by: the team is told what to add.
-  const none = await a('/p/items', 'POST', { site: 'Maersk', title: 'SHP/2026/0627', stage: STAGES[0] });
+  // A line Ship24 does not list has no courier code; nothing to look up by: the team is told what to add.
+  const none = await a('/p/items', 'POST', { site: 'MSC (Mediterranean Shipping Company)', title: 'SHP/2026/0627', stage: STAGES[0] });
   assert.equal(none.status, 200);
   const n = (await a('/p')).body.items.find((i) => i.title === 'SHP/2026/0627')!;
+  assert.equal(n.liveTrack.courier, null);
   const refused = await a(`/p/items/${n.no}/live`, 'POST');
   assert.equal(refused.status, 400);
   assert.match(refused.body.message, /B\/L number or a container number/);
@@ -1385,7 +1423,7 @@ test('live tracking: started once by B/L and container (one ShipsGo credit), the
   const bySlash = await anyone(`/track/${encodeURIComponent('shp/2026/0627')}`);
   assert.equal(bySlash.status, 200, JSON.stringify(bySlash.body));
   assert.equal((bySlash.body as unknown as Row).consignment, 'SHP/2026/0627');
-  const byBl = await anyone('/track/meduab999999');
+  const byBl = await anyone('/track/maeu260999999');
   assert.equal(byBl.status, 200, JSON.stringify(byBl.body));
-  assert.equal((byBl.body as unknown as Row).consignment, 'MSCU7654321');
+  assert.equal((byBl.body as unknown as Row).consignment, 'MSKU1111111');
 });

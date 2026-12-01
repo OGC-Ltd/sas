@@ -108,7 +108,7 @@ export interface Item {
   location: string | null;
   // The bill of lading number, as on the carrier's B/L (what the carrier tracks it by).
   blNumber: string | null;
-  // The voyage from ShipsGo, once live tracking has started.
+  // The voyage from Ship24, once live tracking has started.
   voyage: Voyage | null;
   // Team only: the live tracking behind the voyage.
   liveTrack?: LiveTrack;
@@ -273,8 +273,17 @@ export interface Tracking {
   finishDate: string | null;
   eta: string | null;
   updatedAt: string;
-  // The voyage from ShipsGo, once the team has started live tracking.
+  // The voyage from Ship24, once the team has started live tracking.
   voyage: Voyage | null;
+}
+
+// GET /api/track/:ref for a container or B/L number on no SAS shipment: the carrier's own
+// results, looked up through Ship24 (server/ship24.ts). Nothing of SAS's is in it.
+export interface CarrierTracking {
+  kind: 'carrier';
+  // The number as looked up: capitals, no spaces or dashes.
+  number: string;
+  voyage: Voyage;
 }
 
 // A port on the route, with its date: actual once it has happened, else the expected one.
@@ -293,7 +302,8 @@ export interface VoyageEvent {
   vessel: string | null;
   at: string;
 }
-// Where the ship is and where it is going, as ShipsGo last reported it (server/shipsgo.ts).
+// Where the cargo is and where it is going, as the carrier last reported it through Ship24
+// (server/ship24.ts). Ship24 gives no vessel, voyage number, position or route progress.
 export interface Voyage {
   // NEW, INPROGRESS, BOOKED, LOADED, SAILING, ARRIVED, DISCHARGED or UNTRACKED.
   status: string;
@@ -310,12 +320,14 @@ export interface Voyage {
   events: VoyageEvent[];
   checkedAt: string;
 }
-// Live tracking of one shipment, for the team: what was sent to ShipsGo and how it went.
+// Live tracking of one shipment, for the team: what is looked up with Ship24 and how it went.
 export interface LiveTrack {
-  // ShipsGo's shipment id; null until tracking has started.
-  id: number | null;
-  // What it is tracked by: the B/L number and/or the container number.
+  // The numbers it can be looked up by: Ship24 is sent the container, else the B/L.
   by: { bl: string | null; container: string | null };
+  // Ship24's code for the shipping line (maersk, zim); null when Ship24 does not list it and
+  // has to recognise the number by itself.
+  courier: string | null;
+  // The last lookup's error, and when results were last looked up (null: never).
   error: string | null;
   checkedAt: string | null;
 }

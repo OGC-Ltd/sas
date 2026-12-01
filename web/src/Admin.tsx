@@ -831,14 +831,15 @@ function Editor({ item, data, act, toast, open, onDelete, onClose, mark, freeDoc
   );
 }
 
-// Live tracking with ShipsGo: started by hand, as it spends one ShipsGo credit; after that
-// the server reads the voyage again every few hours, and Check now reads it at once (free).
+// Live tracking with Ship24: the team looks the shipment up by hand, as each lookup is one
+// call from the Ship24 per-call plan. The results stay on the shipment until the next lookup.
 function LiveTracking({ item, act }: { item: Item; act: Action }) {
   const [err, setErr] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const lt = item.liveTrack;
   if (!lt) return null;
-  const by = [lt.by.bl && `B/L ${lt.by.bl}`, lt.by.container && `container ${lt.by.container}`].filter(Boolean).join(' and ');
+  // Ship24 follows one number: the container, else the B/L.
+  const by = lt.by.container ? `container ${lt.by.container}` : lt.by.bl ? `B/L ${lt.by.bl}` : '';
   const run = () => {
     setErr(null);
     setBusy(true);
@@ -848,15 +849,16 @@ function LiveTracking({ item, act }: { item: Item; act: Action }) {
     <section className="detail-sec" aria-labelledby="live-title">
       <div className="review-sec-head">
         <h3 id="live-title">Live tracking</h3>
-        {lt.id && <button type="button" className="btn-link" onClick={run} disabled={busy}>{busy ? 'Checking…' : 'Check now'}</button>}
+        {by && item.voyage && <button type="button" className="btn-link" onClick={run} disabled={busy}>{busy ? 'Looking up…' : 'Look up again'}</button>}
       </div>
-      {!lt.id ? (by ? (
+      {!by ? <p className="small muted">Add the B/L number below, or a container number, to look it up.</p>
+        : item.voyage ? <VoyageView v={item.voyage} /> : (
         <div className="live-start">
-          <p className="small ink2">Follow the ship with ShipsGo by {by}. Starting uses one ShipsGo credit; it then updates by itself every few hours.</p>
-          <button type="button" className="btn btn-s" onClick={run} disabled={busy}>{busy ? 'Starting…' : 'Start live tracking'}</button>
+          <p className="small ink2">Get the carrier's latest on {by} from Ship24. Each lookup uses one call from the Ship24 plan; the results stay here until you look again.</p>
+          {!lt.courier && <p className="small muted">Ship24 does not list {item.site}, so it will try to recognise the number itself and may not find it.</p>}
+          <button type="button" className="btn btn-s" onClick={run} disabled={busy}>{busy ? 'Looking up…' : 'Get results from Ship24'}</button>
         </div>
-      ) : <p className="small muted">Add the B/L number below, or a container number, to follow the ship.</p>)
-        : item.voyage ? <VoyageView v={item.voyage} /> : <p className="small muted">Waiting for the first report from ShipsGo.</p>}
+      )}
       {(err || lt.error) && <p role="alert" className="field-err">{err || lt.error}</p>}
     </section>
   );

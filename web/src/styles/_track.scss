@@ -164,6 +164,8 @@
 .trk-voyage .vy-map { margin-inline: calc(var(--pad) * -1); border-inline: 0; border-radius: 0; }
 .trk-voyage .vy-map figcaption { padding-inline: var(--pad); }
 @include below(480px) { .trk-voyage { --pad: 20px; } }
+// The carrier's results for a number on no shipment: one card, at a reading width.
+.trk-carrier { max-width: 760px; }
 
 /* The journey, as a travel log: the day each stage began on the left, then one line from stage 1
  * to 14 that takes each phase's colour as far as the shipment has travelled. */

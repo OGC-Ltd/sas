@@ -2,7 +2,7 @@ import { useEffect, useRef, useSyncExternalStore } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import type { QueryClient } from '@tanstack/react-query';
 import type {
-  ApiErrorBody, Chat, DocKind, FileInfo, ImportResult, Item, Notice, Notices, PresencePayload, PresenceState, Session, SignedOutReason, Snapshot, Tracking, TypingPayload
+  ApiErrorBody, CarrierTracking, Chat, DocKind, FileInfo, ImportResult, Item, Notice, Notices, PresencePayload, PresenceState, Session, SignedOutReason, Snapshot, Tracking, TypingPayload
 } from '../../shared/api';
 
 export class ApiError extends Error {
@@ -69,7 +69,7 @@ export function useTracking(code: string | null) {
   return useQuery({
     queryKey: ['track', code],
     enabled: !!code,
-    queryFn: () => call<Tracking>(`/track/${encodeURIComponent(code!)}`),
+    queryFn: () => call<Tracking | CarrierTracking>(`/track/${encodeURIComponent(code!)}`),
     refetchInterval: (q) => (q.state.error ? false : 60 * 1000),
     retry: (n, e) => !(e instanceof ApiError && (e.status === 404 || e.status === 429)) && n < 2
   });

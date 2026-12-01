@@ -321,8 +321,9 @@ function migrate(db: DatabaseSync) {
   for (const c of ['exit_plate', 'exit_container', 'exit_tag']) if (!itemCols.has(c)) db.exec(`ALTER TABLE items ADD COLUMN ${c} TEXT`);
   // Where the cargo is now, as SAS types it ("port Dar-Es-Salaam").
   if (!itemCols.has('location')) db.exec('ALTER TABLE items ADD COLUMN location TEXT');
-  // The B/L number, and ShipsGo live tracking: its shipment id, the voyage it last reported
-  // (JSON), when it was last asked and the last error (server/shipsgo.ts).
+  // The B/L number, and live tracking (server/ship24.ts): the voyage last looked up (JSON),
+  // when, and the last error. sg_id was ShipsGo's, no longer used and kept so no column is
+  // dropped from a live database.
   for (const [c, t] of [['bl_number', 'TEXT'], ['sg_id', 'INTEGER'], ['sg_voyage', 'TEXT'], ['sg_checked_at', 'TEXT'], ['sg_error', 'TEXT']]) {
     if (!itemCols.has(c)) db.exec(`ALTER TABLE items ADD COLUMN ${c} ${t}`);
   }

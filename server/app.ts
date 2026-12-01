@@ -14,13 +14,13 @@ import type {
 } from './rows.ts';
 import type {
   ActivityEntry, Charge, Chat, ChatMessage, ClientLink, DocKind, Feedback, FileInfo, ImportResult, ImportRow, Item, LinkStatus, Notice, NoticeKind, Notices,
-  LiveTrack, PresencePayload, PresenceState, Rate, ReviewEvent, Role, Session, Snapshot, StageEntry, Tracking, Voyage
+  LiveTrack, PresencePayload, PresenceState, Rate, ReviewEvent, Role, Session, Snapshot, StageEntry, Tracking, CarrierTracking, Voyage
 } from '../shared/api.ts';
 import { MAX_TRACK_REF, formatTrack, parseTrack, refKey } from '../shared/track.ts';
 import { darToday, fees, stageClocks } from '../shared/fees.ts';
 import { whereNow } from '../shared/where.ts';
 import { fxRates, startFx } from './fx.ts';
-import { ShipsGoError, carrierOf, refreshVoyage, startShipsGo, startTracking } from './shipsgo.ts';
+import { Ship24Error, carrierNumber, courierOf, courierOfNumber, lookupShip24 } from './ship24.ts';
 
 // The shipment stages SAS Logistics reports on, in order. Fixed: SAS picks one per
 // shipment and cannot rename them. A shipment's progress is its place in this list.
@@ -60,6 +60,10 @@ const MAX_IP_FAILS = 10;
 // Public tracking: tracking IDs that match nothing, per IP address, before a 15-minute pause.
 // 40-bit IDs and 30 tries per quarter hour put guessing one far out of reach.
 const MAX_TRACK_MISSES = 30;
+// Public lookups of numbers on no shipment go to Ship24 and spend its calls: each answer is
+// reused for half an hour, and one IP may make this many in LOCK_MS.
+const CARRIER_CACHE_MS = 30 * 60 * 1000;
+const MAX_CARRIER_LOOKUPS = 10;
 // /client takes a code alone, so it also has one limit for everyone: after 200 wrong
 // codes in 15 minutes it waits, while each client's full /c/<token> link still works.
 const MAX_CODE_ONLY_FAILS = 200;
@@ -233,7 +237,10 @@ const trackBy = (r: Pick<ItemRow, 'bl_number' | 'exit_container' | 'title'>) => 
   return { bl: r.bl_number, container: r.exit_container || (/^[A-Z]{4}\d{7}$/.test(t) ? t : null) };
 };
 const voyageOfRow = (r: Pick<ItemRow, 'sg_voyage'>): Voyage | null => (r.sg_voyage ? JSON.parse(r.sg_voyage) as Voyage : null);
-const liveTrackOf = (r: ItemRow): LiveTrack => ({ id: r.sg_id, by: trackBy(r), error: r.sg_error, checkedAt: r.sg_checked_at });
+// Ship24 follows one number: the container number, or the B/L number when there is none.
+const trackNumberOf = (by: { bl: string | null; container: string | null }) => by.container ?? by.bl;
+const liveTrackOf = (r: ItemRow): LiveTrack =>
+  ({ by: trackBy(r), courier: courierOf(r.site), error: r.sg_error, checkedAt: r.sg_checked_at });
 
 function itemRow(r: ItemRow, stageRows: StageRow[]) {
   return {
@@ -485,13 +492,13 @@ export interface AppOptions {
   fxFetch?: typeof fetch;
   // The hour, in Dar es Salaam, from which the day's demurrage and storage notices go out.
   chargesHour?: number;
-  // ShipsGo API token (default SHIPSGO_TOKEN) and the fetch it uses; tests give their own.
-  shipsgoToken?: string;
-  shipsgoFetch?: typeof fetch;
+  // Ship24 API key (default SHIP24_API_KEY) and the fetch it uses; tests give their own.
+  ship24Key?: string;
+  ship24Fetch?: typeof fetch;
 }
 
 export function createApp(db: DatabaseSync, { webDist, filesDir = mkdtempSync(join(tmpdir(), 'pm-files-')), secureCookies = process.env.COOKIE_SECURE === '1', noticeMailMs = 60 * 1000, chargesHour = 7,
-  fxKey = process.env.FX_KEY || '', fxFetch = fetch, shipsgoToken = process.env.SHIPSGO_TOKEN || '', shipsgoFetch = fetch }: AppOptions = {}) {
+  fxKey = process.env.FX_KEY || '', fxFetch = fetch, ship24Key = process.env.SHIP24_API_KEY || '', ship24Fetch = fetch }: AppOptions = {}) {
   mkdirSync(filesDir, { recursive: true });
   const cleanupExpiredItems = () => {
     try {
@@ -563,11 +570,35 @@ export function createApp(db: DatabaseSync, { webDist, filesDir = mkdtempSync(jo
   // as the consignment number, then the B/L number, then the container number (any case,
   // spaces and dashes ignored). That answer leaves the tracking ID out, so knowing a
   // consignment number never hands out the private link. Misses count against the IP.
+  // A container or B/L number on no shipment is looked up with the carrier through Ship24
+  // and answered as CarrierTracking: answers are reused for half an hour, each IP has a few
+  // lookups per quarter hour, and an empty answer is a miss like any other.
+  const carrierCache = new Map<string, { at: number; voyage: Voyage }>();
+  const carrierLookup = async (number: string, ip: string): Promise<Voyage | null> => {
+    const hit = carrierCache.get(number);
+    if (hit && Date.now() - hit.at < CARRIER_CACHE_MS) return hit.voyage;
+    const key = `carrier:${ip}`;
+    if (limits.lockedUntil(key)) throw new HttpError(429, 'too_many_attempts', 'Too many carrier lookups from here. Try again in a few minutes.');
+    limits.fail(key, MAX_CARRIER_LOOKUPS);
+    let v: Voyage;
+    try {
+      v = await lookupShip24(ship24Key, { number, courier: courierOfNumber(number), line: '' }, ship24Fetch);
+    } catch (e) {
+      if (!(e instanceof Ship24Error)) throw e;
+      // The plan, the key and its limits are SAS's business, not the visitor's.
+      if (e.status === 404 || e.status === 422) return null;
+      console.error('Ship24 public lookup failed:', e.status);
+      throw new HttpError(503, 'carrier_unavailable', 'The carrier could not be asked just now. Try again later.');
+    }
+    if (carrierCache.size > 500) carrierCache.clear();
+    carrierCache.set(number, { at: Date.now(), voyage: v });
+    return v;
+  };
   const KEYED = (col: string) => `upper(replace(replace(${col}, ' ', ''), '-', ''))`;
   const byRef = db.prepare(`SELECT * FROM items WHERE deleted_at IS NULL AND (${KEYED('title')} = ?1 OR ${KEYED('bl_number')} = ?1 OR ${KEYED('exit_container')} = ?1)
     ORDER BY ${KEYED('title')} = ?1 DESC, ${KEYED('bl_number')} = ?1 DESC, updated_at DESC LIMIT 1`);
   app.get('/api/track/:code', (req, res, next) => {
-    try {
+    void (async () => {
       const key = `track:${req.ip}`;
       const until = limits.lockedUntil(key);
       if (until) {
@@ -580,7 +611,16 @@ export function createApp(db: DatabaseSync, { webDist, filesDir = mkdtempSync(jo
       const byId = !!r;
       if (!r && ref && ref.length <= MAX_TRACK_REF) r = byRef.get(refKey(ref)) as ItemRow | undefined;
       if (!r) {
+        const number = refKey(ref);
+        const asked = !!ship24Key && !code && carrierNumber(number);
+        const v = asked ? await carrierLookup(number, req.ip || '') : null;
+        if (v && v.status !== 'UNTRACKED') {
+          const body: CarrierTracking = { kind: 'carrier', number, voyage: v };
+          return void res.json(body);
+        }
         limits.fail(key, MAX_TRACK_MISSES);
+        // carrier_not_found: the carrier was asked too, and has nothing for it.
+        if (asked) throw new HttpError(404, 'carrier_not_found', 'Nothing matches that, and the carrier has nothing for it either. Check the number.');
         throw new HttpError(404, 'not_found', 'Nothing matches that. Check the tracking ID or consignment number.');
       }
       const log = stageLogFor(r, all<StageRow>(db, 'SELECT * FROM item_stages WHERE item_id = ?', r.id));
@@ -592,9 +632,7 @@ export function createApp(db: DatabaseSync, { webDist, filesDir = mkdtempSync(jo
         voyage: (() => { const v = voyageOfRow(r); return v ? { ...v, containers: [] } : null; })()
       };
       res.json(body);
-    } catch (e) {
-      next(e);
-    }
+    })().catch(next);
   });
 
   // ---- sessions ----
@@ -1065,8 +1103,6 @@ export function createApp(db: DatabaseSync, { webDist, filesDir = mkdtempSync(jo
         `${plural(current.daysOver, 'day')} over the free days at ${it.stage}.${so}`, `charges:${it.id}:${now}`);
     }
   };
-  // Voyages under way, every few hours; open pages reload to pick them up.
-  startShipsGo(db, shipsgoToken, shipsgoFetch, notify);
   // Exchange rates every two days; open pages reload to pick them up.
   startFx(db, fxKey, fxFetch, () => {
     for (const { id } of all<{ id: number }>(db, 'SELECT id FROM projects')) notify(id);
@@ -1636,33 +1672,33 @@ export function createApp(db: DatabaseSync, { webDist, filesDir = mkdtempSync(jo
     editShipment(req, it, s);
     // Live tracking follows the numbers it started with: new ones need it started again.
     const was = trackBy(it), now = trackBy({ ...it, ...s.cols });
-    if (it.sg_id && (was.bl !== now.bl || was.container !== now.container)) {
-      db.prepare('UPDATE items SET sg_id = NULL, sg_voyage = NULL, sg_checked_at = NULL, sg_error = NULL WHERE id = ?').run(it.id);
-      log(req, 'Stopped live tracking', `${s.cols.title}: the B/L or container number changed`, it.id);
+    if ((it.sg_voyage || it.sg_error) && trackNumberOf(was) !== trackNumberOf(now)) {
+      db.prepare('UPDATE items SET sg_voyage = NULL, sg_checked_at = NULL, sg_error = NULL WHERE id = ?').run(it.id);
+      log(req, 'Cleared live tracking', `${s.cols.title}: the container or B/L number changed`, it.id);
     }
   }));
 
-  // Live tracking (server/shipsgo.ts). The first call registers the shipment with ShipsGo by
-  // its B/L and container number (one ShipsGo credit); later calls only read the voyage again.
+  // Live tracking (server/ship24.ts): looks the container (or B/L) number up with the carrier
+  // through Ship24, now, and keeps the answer. Each press is one call from the Ship24 per-call
+  // plan, so it is logged; a failed lookup keeps the results already there.
   api.post('/items/:no/live', only('admin'), (req, res, next) => {
     void (async () => {
       const it = findItem(req);
-      if (!shipsgoToken) throw new HttpError(503, 'not_configured', 'Live tracking is not set up on this server yet (SHIPSGO_TOKEN).');
-      let id = it.sg_id;
-      if (!id) {
-        const by = trackBy(it);
-        if (!by.bl && !by.container) throw new HttpError(400, 'invalid', 'Add the B/L number or a container number first, then start live tracking');
-        try {
-          id = await startTracking(shipsgoToken, { reference: formatTrack(it.track_code!), bl: by.bl, container: by.container, carrier: carrierOf(it.site) }, shipsgoFetch);
-        } catch (e) {
-          if (e instanceof ShipsGoError) throw new HttpError(e.status === 402 ? 402 : 502, 'shipsgo', e.message);
-          throw e;
-        }
-        db.prepare('UPDATE items SET sg_id = ?, sg_error = NULL WHERE id = ?').run(id, it.id);
-        const what = [by.bl && `B/L ${by.bl}`, by.container && `container ${by.container}`].filter(Boolean).join(' and ');
-        log(req, 'Started live tracking', `${it.title}: by ${what}`, it.id);
+      if (!ship24Key) throw new HttpError(503, 'not_configured', 'Live tracking is not set up on this server yet (SHIP24_API_KEY).');
+      const by = trackBy(it);
+      const number = trackNumberOf(by);
+      if (!number) throw new HttpError(400, 'invalid', 'Add the B/L number or a container number first, then look it up');
+      let v: Voyage;
+      try {
+        v = await lookupShip24(ship24Key, { number, courier: courierOf(it.site), line: it.site }, ship24Fetch);
+      } catch (e) {
+        if (!(e instanceof Ship24Error)) throw e;
+        db.prepare('UPDATE items SET sg_error = ? WHERE id = ?').run(e.message, it.id);
+        notify(req.projectId);
+        throw new HttpError(e.status === 402 ? 402 : 502, 'ship24', e.message);
       }
-      await refreshVoyage(db, shipsgoToken, it.id, id, shipsgoFetch);
+      db.prepare('UPDATE items SET sg_voyage = ?, sg_checked_at = ?, sg_error = NULL WHERE id = ?').run(JSON.stringify(v), v.checkedAt, it.id);
+      log(req, 'Looked up with Ship24', `${it.title}: ${by.container ? `container ${number}` : `B/L ${number}`}`, it.id);
       notify(req.projectId);
       respond(req, res);
     })().catch(next);

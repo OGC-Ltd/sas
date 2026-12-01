@@ -5,7 +5,7 @@ import { PHASES, day, isOverdue } from './model';
 import { Icon } from './ui';
 import { VoyageView } from './Voyage';
 import { formatTrack, showRef, trackPath, trackRef } from '../../shared/track';
-import type { Tracking } from '../../shared/api';
+import type { CarrierTracking, Tracking } from '../../shared/api';
 
 // Public tracking. Anyone holding a shipment's tracking ID (SAS-XXXXX-XXXXX) sees where it
 // is, with no sign-in: the form sits beside sign-in on the main page, and /t/<id> is the
@@ -85,9 +85,34 @@ export function TrackPage({ code, onTrack, onHome, onBack }:
           </div>
         ) : q.isPending ? <TrackSkeleton />
           : q.isError ? <div className="trk-wrap"><TrackProblem error={q.error} code={code} onRetry={() => q.refetch()} /></div>
-            : <Shipment t={q.data} />}
+            : 'kind' in q.data ? <CarrierResult t={q.data} /> : <Shipment t={q.data} />}
       </main>
     </div>
+  );
+}
+
+// A container or B/L number on no SAS shipment: the carrier's own results, through Ship24.
+function CarrierResult({ t }: { t: CarrierTracking }) {
+  return (
+    <>
+      <section className="trk-board trk-dark" aria-labelledby="trk-title">
+        <div className="trk-board-in">
+          <div className="trk-board-main">
+            <h1 id="trk-title" className="trk-consignment">{t.number}</h1>
+            <p className="trk-now">
+              <span className="trk-now-name">From the carrier</span>
+              <span className="trk-now-n">Not on SAS Logistics' shipment list, so this is what {t.voyage.carrier || 'the carrier'} reports.</span>
+            </p>
+          </div>
+        </div>
+      </section>
+      <div className="trk-wrap">
+        <section className="trk-voyage trk-carrier" aria-labelledby="trk-voyage-h">
+          <h2 id="trk-voyage-h">Where it is</h2>
+          <VoyageView v={t.voyage} />
+        </section>
+      </div>
+    </>
   );
 }
 
@@ -235,11 +260,14 @@ function TrackProblem({ error, code, onRetry }: { error: Error; code: string; on
   const status = error instanceof ApiError ? error.status : 0;
   const missing = status === 404;
   const paused = status === 429;
+  // A container or B/L number SAS does not have was looked up with the carrier too.
+  const asked = error instanceof ApiError && error.code === 'carrier_not_found';
   return (
     <section className="trk-problem" aria-labelledby="trk-problem-h">
-      <h1 id="trk-problem-h">{missing ? 'No shipment with that ID' : paused ? 'Tracking is paused for now' : 'Could not reach the tracker'}</h1>
+      <h1 id="trk-problem-h">{missing ? (asked ? 'No shipment with that number' : 'No shipment with that ID') : paused ? 'Tracking is paused for now' : 'Could not reach the tracker'}</h1>
       <p className="trk-problem-p">
-        {missing ? <>Nothing matches <span className="trk-code">{showRef(code)}</span>. Check the tracking ID or consignment number and correct it above.</> : error.message}
+        {asked ? <>Nothing matches <span className="trk-code">{showRef(code)}</span>, and the carrier has no record of it either. Check the container or B/L number and correct it above.</>
+          : missing ? <>Nothing matches <span className="trk-code">{showRef(code)}</span>. Check the tracking ID or consignment number and correct it above.</> : error.message}
       </p>
       {(status === 0 || status >= 500) && <button type="button" className="btn trk-go" onClick={onRetry}>Try again</button>}
     </section>

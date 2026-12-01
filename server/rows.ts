@@ -74,8 +74,8 @@ export type ItemRow = {
   location: string | null;
   track_code: string | null;
   bl_number: string | null;
-  // ShipsGo live tracking (server/shipsgo.ts): its shipment id, the last voyage it reported
-  // (JSON), when it was last asked, and the last error.
+  // Live tracking (server/ship24.ts): the voyage last looked up with Ship24 (JSON), when, and
+  // the last error. sg_id was ShipsGo's, no longer used.
   sg_id: number | null;
   sg_voyage: string | null;
   sg_checked_at: string | null;

@@ -2,14 +2,18 @@ import type { CSSProperties } from 'react';
 import type { Voyage, VoyagePort } from '../../shared/api';
 import { Icon } from './icons';
 
-// The voyage from ShipsGo (server/shipsgo.ts): where the ship is, where it is going and
-// when, and what has happened to the container. Shown to the team, to RAI and on the public
-// tracking page. The ship's position is a marker on an OpenStreetMap map.
+// The voyage from Ship24 (server/ship24.ts): where the cargo left from, where it is going and
+// when, and what the carrier has reported. Shown to the team, to RAI and on the public
+// tracking page. A vessel, voyage number and position on an OpenStreetMap map show when a
+// voyage has them (voyages kept from before Ship24).
 
 const STATUS: Record<string, string> = {
   NEW: 'Looking it up with the carrier', INPROGRESS: 'Looking it up with the carrier', BOOKED: 'Booked with the carrier',
   LOADED: 'Loaded, waiting to sail', SAILING: 'At sea', ARRIVED: 'Arrived at the port', DISCHARGED: 'Discharged at the port',
-  UNTRACKED: 'The carrier has no data for it yet'
+  UNTRACKED: 'The carrier has no data for it yet',
+  // Ship24's milestones (server/ship24.ts).
+  IN_TRANSIT: 'On the way', OUT_FOR_DELIVERY: 'Out for delivery', DELIVERED: 'Delivered',
+  EXCEPTION: 'The carrier reports a problem'
 };
 export const voyageStatus = (v: Voyage) => STATUS[v.status] || v.status;
 
@@ -24,9 +28,11 @@ const stamp = (iso: string) => {
   return `${d.getDate()} ${MONTHS[d.getMonth()]}, ${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
 };
 
-// How much of the sea passage is behind the ship: none before it sails, all once it is in.
+// How much of the passage is behind it: the share the carrier gave, all of it once it is in,
+// and none otherwise (Ship24 gives no share, so nothing is guessed).
+const ARRIVED = ['ARRIVED', 'DISCHARGED', 'DELIVERED'];
 const passed = (v: Voyage) =>
-  v.status === 'SAILING' ? (v.progress ?? 50) / 100 : v.status === 'ARRIVED' || v.status === 'DISCHARGED' ? 1 : 0;
+  v.progress !== null ? v.progress / 100 : ARRIVED.includes(v.status) ? 1 : 0;
 
 // An OpenStreetMap view around the ship, with a marker on it.
 function ShipMap({ position, vessel }: { position: [number, number]; vessel: string }) {
@@ -48,7 +54,7 @@ function ShipMap({ position, vessel }: { position: [number, number]; vessel: str
 
 // One end of the passage: the port set large, its country and day under it.
 function Port({ p, side }: { p: VoyagePort; side: 'from' | 'to' }) {
-  const when = side === 'from' ? (p.actual ? 'Loaded' : 'Loading') : (p.actual ? 'Discharged' : 'Expected');
+  const when = side === 'from' ? (p.actual ? 'Left' : 'Leaving') : (p.actual ? 'Arrived' : 'Expected');
   return (
     <div className={`vy-port is-${side}`}>
       <dt>{side === 'from' ? 'From' : 'To'}</dt>
@@ -62,7 +68,7 @@ function Port({ p, side }: { p: VoyagePort; side: 'from' | 'to' }) {
 export function VoyageView({ v, events = true }: { v: Voyage; events?: boolean }) {
   const at = v.events.filter((e) => e.actual).at(-1);
   const p = passed(v);
-  const sailing = v.status === 'SAILING';
+  const sailing = v.status === 'SAILING' && v.progress !== null;
   return (
     <div className="vy">
       <div className="vy-head">
